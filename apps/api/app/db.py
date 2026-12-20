@@ -158,6 +158,14 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE video_imports ADD COLUMN progress_logs_json TEXT NOT NULL DEFAULT '[]';
         """,
     ),
+    (
+        "008_add_exercise_category",
+        """
+        ALTER TABLE exercises ADD COLUMN category TEXT NOT NULL DEFAULT 'strength';
+        CREATE INDEX IF NOT EXISTS idx_exercises_category ON exercises(category);
+        ALTER TABLE exercise_drafts ADD COLUMN category TEXT NOT NULL DEFAULT 'strength';
+        """,
+    ),
 ]
 
 

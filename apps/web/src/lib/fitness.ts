@@ -1,5 +1,6 @@
 import type {
   EquipmentType,
+  ExerciseCategory,
   ExerciseHistorySession,
   ExerciseHistorySet,
   ExercisePr,
@@ -7,6 +8,27 @@ import type {
   MuscleGroup,
   WorkoutSetItem,
 } from '../types/api';
+
+export const EXERCISE_CATEGORY_LABELS: Record<ExerciseCategory, string> = {
+  warmup: '热身',
+  activation: '激活',
+  strength: '力量',
+  stretch: '拉伸',
+};
+
+export const EXERCISE_CATEGORIES: ExerciseCategory[] = [
+  'warmup',
+  'activation',
+  'strength',
+  'stretch',
+];
+
+export const EXERCISE_CATEGORY_BADGE_CLASSES: Record<ExerciseCategory, string> = {
+  warmup: 'bg-amber-50 text-amber-700',
+  activation: 'bg-cyan-50 text-cyan-700',
+  strength: 'bg-indigo-50 text-indigo-700',
+  stretch: 'bg-rose-50 text-rose-700',
+};
 
 export const MUSCLE_GROUP_LABELS: Record<MuscleGroup, string> = {
   chest: '胸部',

@@ -4,11 +4,19 @@ import { ref, watch } from 'vue';
 import { apiRequest, apiUpload } from '../lib/api';
 import {
   EQUIPMENT_OPTIONS,
+  EXERCISE_CATEGORIES,
+  EXERCISE_CATEGORY_LABELS,
   METRIC_TYPE_LABELS,
   MUSCLE_GROUPS,
   MUSCLE_GROUP_LABELS,
 } from '../lib/fitness';
-import type { EquipmentType, ExerciseItem, MetricType, MuscleGroup } from '../types/api';
+import type {
+  EquipmentType,
+  ExerciseCategory,
+  ExerciseItem,
+  MetricType,
+  MuscleGroup,
+} from '../types/api';
 
 const props = defineProps<{
   open: boolean;
@@ -21,6 +29,7 @@ const emit = defineEmits<{
 }>();
 
 const name = ref('');
+const category = ref<ExerciseCategory>('strength');
 const muscleGroup = ref<MuscleGroup>('chest');
 const equipment = ref<EquipmentType>('杠铃');
 const metricType = ref<MetricType>('weighted_reps');
@@ -42,6 +51,7 @@ watch(
 
     if (ex) {
       name.value = ex.name;
+      category.value = ex.category;
       muscleGroup.value = ex.muscleGroup;
       equipment.value = ex.equipment;
       metricType.value = ex.metricType;
@@ -50,6 +60,7 @@ watch(
       notes.value = ex.notes;
     } else {
       name.value = '';
+      category.value = 'strength';
       muscleGroup.value = 'chest';
       equipment.value = '杠铃';
       metricType.value = 'weighted_reps';
@@ -97,6 +108,7 @@ async function handleSubmit() {
         method: 'PATCH',
         body: JSON.stringify({
           name: trimmedName,
+          category: category.value,
           muscleGroup: muscleGroup.value,
           equipment: equipment.value,
           metricType: metricType.value,
@@ -116,6 +128,7 @@ async function handleSubmit() {
         method: 'POST',
         body: JSON.stringify({
           name: trimmedName,
+          category: category.value,
           muscleGroup: muscleGroup.value,
           equipment: equipment.value,
           metricType: metricType.value,
@@ -183,7 +196,19 @@ async function handleSubmit() {
           />
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">分类</label>
+            <select
+              v-model="category"
+              class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+            >
+              <option v-for="cat in EXERCISE_CATEGORIES" :key="cat" :value="cat">
+                {{ EXERCISE_CATEGORY_LABELS[cat] }}
+              </option>
+            </select>
+          </div>
+
           <div>
             <label class="block text-xs font-medium text-slate-600 mb-1">主肌群</label>
             <select

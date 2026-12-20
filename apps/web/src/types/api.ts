@@ -57,6 +57,12 @@ export type EquipmentType =
   | '有氧器械'
   | '其他';
 
+export type ExerciseCategory =
+  | 'warmup'
+  | 'activation'
+  | 'strength'
+  | 'stretch';
+
 export type MetricType =
   | 'weighted_reps'
   | 'bodyweight_reps'
@@ -106,6 +112,7 @@ export interface ExerciseItem {
   id: number;
   userId: number;
   name: string;
+  category: ExerciseCategory;
   muscleGroup: MuscleGroup;
   equipment: EquipmentType;
   metricType: MetricType;
@@ -138,6 +145,7 @@ export interface WorkoutSetItem {
 export interface WorkoutEntryExerciseSummary {
   id: number;
   name: string;
+  category: ExerciseCategory;
   muscleGroup: MuscleGroup;
   equipment: EquipmentType;
   metricType: MetricType;
@@ -195,6 +203,7 @@ export interface ExerciseDraftItem {
   importId: number;
   sortOrder: number;
   name: string;
+  category: ExerciseCategory;
   muscleGroup: MuscleGroup;
   equipment: EquipmentType;
   metricType: MetricType;

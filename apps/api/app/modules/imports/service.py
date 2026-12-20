@@ -121,6 +121,7 @@ def row_to_draft(row: sqlite3.Row) -> dict[str, Any]:
         "importId": row["import_id"],
         "sortOrder": row["sort_order"],
         "name": row["name"],
+        "category": row["category"],
         "muscleGroup": row["muscle_group"],
         "equipment": row["equipment"],
         "metricType": row["metric_type"],
@@ -385,23 +386,25 @@ def run_ai_analysis_for_import(
 
     total_items = len(items)
     for idx, item in enumerate(items, start=1):
-        matched = find_exercise_by_name(db, item["name"])
+        category = item.get("category") or "strength"
+        matched = find_exercise_by_name(db, item["name"], category=category)
         matched_id = matched["id"] if matched else None
 
         with db:
             cur = db.execute(
                 """
                 INSERT INTO exercise_drafts (
-                    user_id, import_id, sort_order, name, muscle_group, equipment,
+                    user_id, import_id, sort_order, name, category, muscle_group, equipment,
                     metric_type, cues_json, common_mistakes_json, notes,
                     start_sec, end_sec, matched_exercise_id, review_status
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
                 """,
                 (
                     import_id,
                     item["sortOrder"],
                     item["name"],
+                    category,
                     item["muscleGroup"],
                     item["equipment"],
                     item["metricType"],
@@ -596,6 +599,7 @@ def approve_draft_to_exercise(
         db,
         settings.videos_dir,
         name=draft["name"],
+        category=draft["category"],
         muscle_group=draft["muscle_group"],
         equipment=draft["equipment"],
         metric_type=draft["metric_type"],

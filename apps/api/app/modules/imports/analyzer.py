@@ -6,8 +6,24 @@ from typing import Any, Optional
 import httpx
 
 from app.config import Settings
-from app.modules.exercises.service import EQUIPMENT_TYPES, METRIC_TYPES, MUSCLE_GROUPS
+from app.modules.exercises.service import (
+    EQUIPMENT_TYPES,
+    EXERCISE_CATEGORIES,
+    METRIC_TYPES,
+    MUSCLE_GROUPS,
+)
 from app.modules.imports.asr import format_transcript_timeline
+
+CATEGORY_ALIASES: dict[str, str] = {
+    "warmup": "warmup",
+    "热身": "warmup",
+    "activation": "activation",
+    "激活": "activation",
+    "strength": "strength",
+    "力量": "strength",
+    "stretch": "stretch",
+    "拉伸": "stretch",
+}
 
 SYSTEM_PROMPT = f"""你是一个专业的健身动作整理助手。
 下面会给你一段从健身教学视频中提取的「中文语音讲解时间轴（纯文本）」，格式为 `[开始秒 - 结束秒] 讲解内容`。
@@ -18,6 +34,7 @@ SYSTEM_PROMPT = f"""你是一个专业的健身动作整理助手。
   "exercises": [
     {{
       "name": "动作中文名称（简洁标准，如：高位下拉）",
+      "category": "必须从以下枚举选一（warmup=热身, activation=激活, strength=力量, stretch=拉伸）: {', '.join(EXERCISE_CATEGORIES)}",
       "muscleGroup": "必须从以下枚举选一: {', '.join(MUSCLE_GROUPS)}",
       "equipment": "必须从以下枚举选一: {', '.join(EQUIPMENT_TYPES)}",
       "metricType": "必须从以下枚举选一: {', '.join(METRIC_TYPES)}",
@@ -32,8 +49,15 @@ SYSTEM_PROMPT = f"""你是一个专业的健身动作整理助手。
 
 要求：
 1. 仅输出合法 JSON，不要输出 Markdown 代码块或任何额外解释文字。
-2. **完整覆盖从视频开头到结尾的全部训练内容，严禁跳过开头的「热身、泡沫轴放松、筋膜松解、拉伸、关节活动度与激活练习」**！这些热身/放松/激活动作必须与正式训练动作一样逐一拆解成独立条目（器械可选“自重 / 弹力带 / 其他”，度量方式按实际讲解选 `duration` 计时或 `bodyweight_reps`）。
-3. startSec 和 endSec 请严格参照时间轴中该动作讲解/演示的起止时间，后续将用于本地视频自动切片供人工微调。
+2. **只保留“动作演示与动作技术讲解”的有效片段，坚决剔除一切废话！**
+   - 必须排除的内容：片头开场白（如“哈喽大家好”“今天讲第几期”）、模特/嘉宾介绍、求点赞/关注/投币/三连、赞助广告、插科打诨的玩笑闲聊、换器械时的走动过渡、以及片尾总结/告别废话。
+   - **不要把上一个动作的结束时间直接连到下一个动作的开始时间**；动作与动作之间的闲聊和转场应当跳过留白。
+   - 每个动作的 `startSec` 必须卡在**真正开始演示或切入该动作要点讲解**的那一刻，`endSec` 必须卡在**该动作讲解/演示结束**的那一刻（例如片头前 25 秒都在寒暄，第 25 秒才开始讲泡沫轴怎么滚，那 `startSec` 就应该从 `25.0` 左右开始，而不是 `0.0`）。
+3. **完整覆盖从头到尾的所有训练动作**，并准确标注 `category`：
+   - `warmup`（热身）：开场热身、泡沫轴滚动、筋膜松解、动态预热；
+   - `activation`（激活）：肌肉激活、弹力带激活、稳定唤醒练习；
+   - `strength`（力量）：正式负重或自重力量训练动作；
+   - `stretch`（拉伸）：练后静态拉伸、放松伸展。
 4. 如果语音中有口误或同音错别字（如把“肱三头肌”识别成同音词），请按健身专业术语自动纠偏。"""
 
 
@@ -190,6 +214,11 @@ def normalize_analyzed_exercises(
         if not name:
             continue
 
+        raw_cat = str(item.get("category") or "strength").strip().lower()
+        cat = CATEGORY_ALIASES.get(raw_cat, "strength")
+        if cat not in EXERCISE_CATEGORIES:
+            cat = "strength"
+
         mg = str(item.get("muscleGroup") or "full_body").strip()
         if mg not in MUSCLE_GROUPS:
             mg = "full_body"
@@ -228,6 +257,7 @@ def normalize_analyzed_exercises(
             {
                 "sortOrder": idx,
                 "name": name[:100],
+                "category": cat,
                 "muscleGroup": mg,
                 "equipment": eq,
                 "metricType": mt,

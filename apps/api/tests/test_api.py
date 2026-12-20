@@ -85,11 +85,14 @@ def test_exercise_library_starts_empty_and_crud_with_video(tmp_path: Path):
         ex = create_res.json()["data"]
         ex_id = ex["id"]
         assert ex["name"] == "杠铃平板卧推"
+        assert ex["category"] == "strength"
         assert ex["commonMistakes"] == ["手肘外展过大"]
         assert ex["pr"] is None
 
         # Search and filter
         assert len(client.get("/api/exercises?q=卧推").json()["data"]) == 1
+        assert len(client.get("/api/exercises?category=strength").json()["data"]) == 1
+        assert len(client.get("/api/exercises?category=warmup").json()["data"]) == 0
         assert len(client.get("/api/exercises?muscleGroup=chest").json()["data"]) == 1
         assert len(client.get("/api/exercises?muscleGroup=back").json()["data"]) == 0
         assert len(client.get("/api/exercises?equipment=杠铃").json()["data"]) == 1
@@ -233,16 +236,27 @@ def test_local_video_upload_ai_review_pipeline(tmp_path: Path, monkeypatch):
     )
 
     with _make_client(tmp_path) as client:
-        # Pre-seed an existing exercise to test duplicate matching
+        # Pre-seed existing exercises to test per-category duplicate matching
         client.post(
             "/api/exercises",
             json={
                 "name": "高位下拉",
+                "category": "strength",
                 "muscleGroup": "back",
                 "equipment": "龙门架",
                 "metricType": "weighted_reps",
             },
         )
+        warmup_band = client.post(
+            "/api/exercises",
+            json={
+                "name": "弹力带绕肩",
+                "category": "warmup",
+                "muscleGroup": "shoulders",
+                "equipment": "弹力带",
+                "metricType": "bodyweight_reps",
+            },
+        ).json()["data"]
 
         # 1. Config lifecycle (pure-text LLM)
         cfg0 = client.get("/api/imports/config").json()["data"]
@@ -273,6 +287,7 @@ def test_local_video_upload_ai_review_pipeline(tmp_path: Path, monkeypatch):
                 {
                     "sortOrder": 1,
                     "name": "高位下拉",
+                    "category": "strength",
                     "muscleGroup": "back",
                     "equipment": "龙门架",
                     "metricType": "weighted_reps",
@@ -284,12 +299,13 @@ def test_local_video_upload_ai_review_pipeline(tmp_path: Path, monkeypatch):
                 },
                 {
                     "sortOrder": 2,
-                    "name": "俯身杠铃划船",
-                    "muscleGroup": "back",
-                    "equipment": "杠铃",
-                    "metricType": "weighted_reps",
+                    "name": "弹力带绕肩",
+                    "category": "activation",
+                    "muscleGroup": "shoulders",
+                    "equipment": "弹力带",
+                    "metricType": "bodyweight_reps",
                     "cues": ["核心收紧"],
-                    "commonMistakes": ["弓背"],
+                    "commonMistakes": ["耸肩"],
                     "notes": "动作2",
                     "startSec": 1.0,
                     "endSec": 2.0,
@@ -322,32 +338,50 @@ def test_local_video_upload_ai_review_pipeline(tmp_path: Path, monkeypatch):
         assert len(detail["drafts"]) == 2
         d1, d2 = detail["drafts"]
         assert d1["name"] == "高位下拉"
+        assert d1["category"] == "strength"
         assert d1["matchedExerciseId"] is not None
         assert d1["clipUrl"] is not None
-        assert d2["name"] == "俯身杠铃划船"
+        assert d2["name"] == "弹力带绕肩"
+        assert d2["category"] == "activation"
+        # Same name in a different category ('warmup' vs 'activation') is NOT a duplicate
         assert d2["matchedExerciseId"] is None
         assert client.get(d2["clipUrl"], headers={"Range": "bytes=0-15"}).status_code == 206
 
-        # 4. Human review: reject d1 (duplicate), edit & approve d2
+        # 4. Human review: reject d1 (duplicate), verify switching d2 into 'warmup' triggers match, then approve as activation
         rej = client.post(f"/api/imports/drafts/{d1['id']}/reject").json()["data"]
         assert rej["reviewStatus"] == "rejected"
 
+        matched_warmup = client.patch(
+            f"/api/imports/drafts/{d2['id']}",
+            json={"category": "warmup"},
+        ).json()["data"]
+        assert matched_warmup["matchedExerciseId"] == warmup_band["id"]
+
         edited = client.patch(
             f"/api/imports/drafts/{d2['id']}",
-            json={"name": "俯身划船（本地视频版）", "startSec": 0.5, "endSec": 1.5},
+            json={
+                "name": "弹力带肩部激活",
+                "category": "activation",
+                "startSec": 0.5,
+                "endSec": 1.5,
+            },
         ).json()["data"]
-        assert edited["name"] == "俯身划船（本地视频版）"
+        assert edited["name"] == "弹力带肩部激活"
+        assert edited["category"] == "activation"
+        assert edited["matchedExerciseId"] is None
 
         app_res = client.post(f"/api/imports/drafts/{d2['id']}/approve")
         assert app_res.status_code == 201
         approved_ex = app_res.json()["data"]["exercise"]
-        assert approved_ex["name"] == "俯身划船（本地视频版）"
+        assert approved_ex["name"] == "弹力带肩部激活"
+        assert approved_ex["category"] == "activation"
         assert approved_ex["hasVideo"] is True
 
-        # Parent import is now completed; exercise library has 2 items (1 pre-seeded + 1 approved)
+        # Parent import is now completed; exercise library has 3 items (2 pre-seeded + 1 approved)
         after_imp = client.get(f"/api/imports/{import_id}").json()["data"]
         assert after_imp["status"] == "completed"
-        assert len(client.get("/api/exercises").json()["data"]) == 2
+        assert len(client.get("/api/exercises").json()["data"]) == 3
+        assert len(client.get("/api/exercises?category=activation").json()["data"]) == 1
 
 
 def test_pure_text_llm_payload_contains_only_timeline_text(tmp_path: Path, monkeypatch):
@@ -405,6 +439,7 @@ def test_pure_text_llm_payload_contains_only_timeline_text(tmp_path: Path, monke
 
     assert len(drafts) == 1
     assert drafts[0]["name"] == "哑铃侧平举"
+    assert drafts[0]["category"] == "strength"
     assert drafts[0]["muscleGroup"] == "shoulders"
     assert len(sent_payloads) == 1
     user_content = sent_payloads[0]["json"]["messages"][1]["content"]
@@ -414,6 +449,7 @@ def test_pure_text_llm_payload_contains_only_timeline_text(tmp_path: Path, monke
 
     assert "热身" in SYSTEM_PROMPT
     assert "泡沫轴" in SYSTEM_PROMPT
+    assert "开场白" in SYSTEM_PROMPT or "废话" in SYSTEM_PROMPT
 
 
 def test_bilibili_url_extractor_proxy_fallback_and_endpoint(tmp_path: Path, monkeypatch):
@@ -602,4 +638,17 @@ def test_auto_crop_pillarboxed_video_on_import_and_exercise(tmp_path: Path, monk
         ex_crop = client.post(f"/api/exercises/{ex['id']}/auto-crop")
         assert ex_crop.status_code == 200
         assert ex_crop.json()["data"]["cropped"] is True
+
+        ex_trim = client.post(
+            f"/api/exercises/{ex['id']}/trim",
+            json={"startSec": 0.1, "endSec": 0.7},
+        )
+        assert ex_trim.status_code == 200
+        assert ex_trim.json()["data"]["hasVideo"] is True
+
+        bad_trim = client.post(
+            f"/api/exercises/{ex['id']}/trim",
+            json={"startSec": 0.8, "endSec": 0.5},
+        )
+        assert bad_trim.status_code == 400
 

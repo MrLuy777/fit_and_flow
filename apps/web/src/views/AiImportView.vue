@@ -634,7 +634,7 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
         <!-- Original Video Preview (shown if no drafts yet) -->
         <div
           v-if="item.videoUrl && item.drafts.length === 0"
-          class="flex justify-center rounded-xl bg-slate-100/80 p-2"
+          class="flex justify-center rounded-xl bg-slate-100/80 p-1.5"
         >
           <video
             :key="item.videoUrl + item.updatedAt"
@@ -643,7 +643,7 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
             controls
             playsinline
             preload="metadata"
-            class="w-auto max-w-full max-h-80 rounded-lg bg-black shadow-xs"
+            class="w-full max-h-[65vh] sm:max-h-[560px] rounded-lg bg-black shadow-xs"
           ></video>
         </div>
 
@@ -671,6 +671,8 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
               v-for="draft in item.drafts"
               :key="draft.id"
               :draft="draft"
+              :source-video-url="item.videoUrl"
+              :source-duration="item.durationSec"
               @updated="(updated) => handleDraftUpdated(item, updated)"
               @error="(msg) => { errorMessage = msg; }"
             />

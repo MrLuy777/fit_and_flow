@@ -13,18 +13,22 @@ import ExerciseFormModal from '../components/ExerciseFormModal.vue';
 import { apiRequest } from '../lib/api';
 import {
   EQUIPMENT_OPTIONS,
+  EXERCISE_CATEGORIES,
+  EXERCISE_CATEGORY_BADGE_CLASSES,
+  EXERCISE_CATEGORY_LABELS,
   METRIC_TYPE_SHORT_LABELS,
   MUSCLE_GROUPS,
   MUSCLE_GROUP_LABELS,
   formatPrSummary,
 } from '../lib/fitness';
-import type { EquipmentType, ExerciseItem, MuscleGroup } from '../types/api';
+import type { EquipmentType, ExerciseCategory, ExerciseItem, MuscleGroup } from '../types/api';
 
 const exercises = ref<ExerciseItem[]>([]);
 const loading = ref(true);
 const errorMessage = ref<string | null>(null);
 
 const searchQuery = ref('');
+const categoryFilter = ref<'all' | ExerciseCategory>('all');
 const muscleFilter = ref<'all' | MuscleGroup>('all');
 const equipmentFilter = ref<'all' | EquipmentType>('all');
 const showCreateModal = ref(false);
@@ -37,6 +41,7 @@ async function fetchExercises() {
   try {
     const params = new URLSearchParams();
     if (searchQuery.value.trim()) params.set('q', searchQuery.value.trim());
+    if (categoryFilter.value !== 'all') params.set('category', categoryFilter.value);
     if (muscleFilter.value !== 'all') params.set('muscleGroup', muscleFilter.value);
     if (equipmentFilter.value !== 'all') params.set('equipment', equipmentFilter.value);
     const qs = params.toString();
@@ -50,7 +55,7 @@ async function fetchExercises() {
 
 onMounted(fetchExercises);
 
-watch([muscleFilter, equipmentFilter], () => {
+watch([categoryFilter, muscleFilter, equipmentFilter], () => {
   fetchExercises();
 });
 
@@ -112,6 +117,36 @@ function handleCreated() {
         </select>
       </div>
 
+      <!-- Category Filter Pills -->
+      <div class="flex gap-2 overflow-x-auto pb-0.5">
+        <button
+          type="button"
+          @click="categoryFilter = 'all'"
+          class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition"
+          :class="
+            categoryFilter === 'all'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70'
+          "
+        >
+          全部类别
+        </button>
+        <button
+          v-for="cat in EXERCISE_CATEGORIES"
+          :key="cat"
+          type="button"
+          @click="categoryFilter = cat"
+          class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition"
+          :class="
+            categoryFilter === cat
+              ? 'bg-emerald-600 text-white'
+              : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70'
+          "
+        >
+          {{ EXERCISE_CATEGORY_LABELS[cat] }}
+        </button>
+      </div>
+
       <!-- Primary Muscle Filter Pills -->
       <div class="flex gap-2 overflow-x-auto pb-0.5">
         <button
@@ -171,21 +206,21 @@ function handleCreated() {
       <div>
         <p class="text-sm font-medium text-slate-700">
           {{
-            searchQuery || muscleFilter !== 'all' || equipmentFilter !== 'all'
+            searchQuery || categoryFilter !== 'all' || muscleFilter !== 'all' || equipmentFilter !== 'all'
               ? '未找到匹配的动作'
               : '动作库还是空的'
           }}
         </p>
         <p class="text-xs text-slate-400 mt-1">
           {{
-            searchQuery || muscleFilter !== 'all' || equipmentFilter !== 'all'
+            searchQuery || categoryFilter !== 'all' || muscleFilter !== 'all' || equipmentFilter !== 'all'
               ? '试试更换搜索关键词或筛选分类'
               : '点击右上角「新增动作」，建立你的专属动作档案。'
           }}
         </p>
       </div>
       <button
-        v-if="!searchQuery && muscleFilter === 'all' && equipmentFilter === 'all'"
+        v-if="!searchQuery && categoryFilter === 'all' && muscleFilter === 'all' && equipmentFilter === 'all'"
         type="button"
         @click="showCreateModal = true"
         class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 transition"
@@ -210,6 +245,12 @@ function handleCreated() {
               >
                 {{ ex.name }}
               </h3>
+              <span
+                class="text-[11px] px-2 py-0.5 rounded-md font-medium"
+                :class="EXERCISE_CATEGORY_BADGE_CLASSES[ex.category]"
+              >
+                {{ EXERCISE_CATEGORY_LABELS[ex.category] }}
+              </span>
               <span
                 class="text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-medium"
               >

@@ -18,6 +18,13 @@ MUSCLE_GROUPS = (
     "cardio",
 )
 
+EXERCISE_CATEGORIES = (
+    "warmup",
+    "activation",
+    "strength",
+    "stretch",
+)
+
 EQUIPMENT_TYPES = (
     "杠铃",
     "哑铃",
@@ -298,6 +305,7 @@ def row_to_exercise(
         "id": row["id"],
         "userId": row["user_id"],
         "name": row["name"],
+        "category": row["category"],
         "muscleGroup": row["muscle_group"],
         "equipment": row["equipment"],
         "metricType": row["metric_type"],
@@ -322,25 +330,34 @@ def row_to_exercise(
     return payload
 
 
-def find_exercise_by_name(db: sqlite3.Connection, name: str) -> Optional[dict[str, Any]]:
-    """Find an active exercise matching the given name (case-insensitive trimmed)."""
+def find_exercise_by_name(
+    db: sqlite3.Connection,
+    name: str,
+    *,
+    category: str = "strength",
+) -> Optional[dict[str, Any]]:
+    """Find an active exercise matching the given name within the same category."""
     clean = name.strip()
     if not clean:
         return None
     row = db.execute(
         """
-        SELECT id, name, muscle_group, equipment, metric_type
+        SELECT id, name, category, muscle_group, equipment, metric_type
         FROM exercises
-        WHERE user_id = 1 AND is_archived = 0 AND LOWER(TRIM(name)) = LOWER(?)
+        WHERE user_id = 1
+          AND is_archived = 0
+          AND category = ?
+          AND LOWER(TRIM(name)) = LOWER(?)
         LIMIT 1
         """,
-        (clean,),
+        (category, clean),
     ).fetchone()
     if not row:
         return None
     return {
         "id": row["id"],
         "name": row["name"],
+        "category": row["category"],
         "muscleGroup": row["muscle_group"],
         "equipment": row["equipment"],
         "metricType": row["metric_type"],
@@ -352,6 +369,7 @@ def create_exercise_with_source_video(
     videos_dir: Path,
     *,
     name: str,
+    category: str = "strength",
     muscle_group: str,
     equipment: str,
     metric_type: str,
@@ -377,13 +395,14 @@ def create_exercise_with_source_video(
         cur = db.execute(
             """
             INSERT INTO exercises (
-                user_id, name, muscle_group, equipment, metric_type,
+                user_id, name, category, muscle_group, equipment, metric_type,
                 cues_json, common_mistakes_json, notes
             )
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 clean_name,
+                category,
                 muscle_group,
                 equipment,
                 metric_type,

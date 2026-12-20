@@ -20,7 +20,12 @@ from pydantic import BaseModel, Field
 from app.db import get_connection
 from app.modules.exercises.service import row_to_exercise
 from app.schemas.common import ok_response
-from app.utils.media import crop_video_black_bars, safe_remove_file, stream_media_file
+from app.utils.media import (
+    crop_video_black_bars,
+    safe_remove_file,
+    stream_media_file,
+    trim_or_copy_video,
+)
 
 MuscleGroup = Literal[
     "chest",
@@ -52,12 +57,20 @@ MetricType = Literal[
     "distance_duration",
 ]
 
+ExerciseCategory = Literal[
+    "warmup",
+    "activation",
+    "strength",
+    "stretch",
+]
+
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".m4v"}
 MAX_VIDEO_BYTES = 200 * 1024 * 1024  # 200 MB
 
 
 class CreateExerciseRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+    category: ExerciseCategory = "strength"
     muscleGroup: MuscleGroup
     equipment: EquipmentType
     metricType: MetricType = "weighted_reps"
@@ -68,6 +81,7 @@ class CreateExerciseRequest(BaseModel):
 
 class UpdateExerciseRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    category: Optional[ExerciseCategory] = None
     muscleGroup: Optional[MuscleGroup] = None
     equipment: Optional[EquipmentType] = None
     metricType: Optional[MetricType] = None
@@ -75,6 +89,11 @@ class UpdateExerciseRequest(BaseModel):
     commonMistakes: Optional[list[str]] = None
     notes: Optional[str] = Field(default=None, max_length=2000)
     isArchived: Optional[bool] = None
+
+
+class TrimExerciseVideoRequest(BaseModel):
+    startSec: Optional[float] = Field(default=None, ge=0)
+    endSec: Optional[float] = Field(default=None, gt=0)
 
 
 def _clean_lines(items: list[str]) -> list[str]:
@@ -100,6 +119,7 @@ def stream_exercise_video(filename: str, request: Request):
 @router.get("")
 def list_exercises(
     q: Optional[str] = Query(default=None),
+    category: Optional[ExerciseCategory] = Query(default=None),
     muscleGroup: Optional[MuscleGroup] = Query(default=None),
     equipment: Optional[EquipmentType] = Query(default=None),
     metricType: Optional[MetricType] = Query(default=None),
@@ -111,6 +131,9 @@ def list_exercises(
 
     if not includeArchived:
         clauses.append("is_archived = 0")
+    if category:
+        clauses.append("category = ?")
+        params.append(category)
     if muscleGroup:
         clauses.append("muscle_group = ?")
         params.append(muscleGroup)
@@ -151,13 +174,14 @@ def create_exercise(
         cur = db.execute(
             """
             INSERT INTO exercises (
-                user_id, name, muscle_group, equipment, metric_type,
+                user_id, name, category, muscle_group, equipment, metric_type,
                 cues_json, common_mistakes_json, notes
             )
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name,
+                payload.category,
                 payload.muscleGroup,
                 payload.equipment,
                 payload.metricType,
@@ -209,6 +233,7 @@ def update_exercise(
     if not next_name:
         raise HTTPException(status_code=400, detail="动作名称不能为空")
 
+    next_category = data.get("category", existing["category"])
     next_muscle = data.get("muscleGroup", existing["muscle_group"])
     next_equipment = data.get("equipment", existing["equipment"])
     next_metric = data.get("metricType", existing["metric_type"])
@@ -238,6 +263,7 @@ def update_exercise(
             """
             UPDATE exercises
             SET name = ?,
+                category = ?,
                 muscle_group = ?,
                 equipment = ?,
                 metric_type = ?,
@@ -250,6 +276,7 @@ def update_exercise(
             """,
             (
                 next_name,
+                next_category,
                 next_muscle,
                 next_equipment,
                 next_metric,
@@ -433,6 +460,63 @@ def auto_crop_exercise_video(
             "exercise": row_to_exercise(db, updated, include_history=True),
         }
     )
+
+
+@router.post("/{exercise_id}/trim")
+def trim_exercise_video_endpoint(
+    exercise_id: int,
+    payload: TrimExerciseVideoRequest,
+    request: Request,
+    db: sqlite3.Connection = Depends(_get_db),
+):
+    existing = db.execute(
+        "SELECT * FROM exercises WHERE id = ? AND user_id = 1",
+        (exercise_id,),
+    ).fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="动作不存在")
+    if not existing["video_path"]:
+        raise HTTPException(status_code=400, detail="该动作尚未上传视频")
+
+    if payload.startSec is None and payload.endSec is None:
+        raise HTTPException(status_code=400, detail="请至少指定开始时间或结束时间")
+    if (
+        payload.startSec is not None
+        and payload.endSec is not None
+        and payload.endSec <= payload.startSec
+    ):
+        raise HTTPException(status_code=400, detail="结束时间必须大于开始时间")
+
+    videos_dir = request.app.state.settings.videos_dir
+    source_video = (videos_dir / existing["video_path"]).resolve()
+    if not source_video.is_file():
+        raise HTTPException(status_code=404, detail="视频文件不存在")
+
+    new_filename = f"ex_{exercise_id}_{uuid4().hex[:12]}.mp4"
+    dest_video = videos_dir / new_filename
+    try:
+        trim_or_copy_video(source_video, dest_video, payload.startSec, payload.endSec)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    old_video_path = existing["video_path"]
+    with db:
+        db.execute(
+            """
+            UPDATE exercises
+            SET video_path = ?, video_mime = 'video/mp4', updated_at = datetime('now')
+            WHERE id = ? AND user_id = 1
+            """,
+            (new_filename, exercise_id),
+        )
+        updated = db.execute(
+            "SELECT * FROM exercises WHERE id = ?", (exercise_id,)
+        ).fetchone()
+
+    if old_video_path and old_video_path != new_filename:
+        safe_remove_file(videos_dir, old_video_path)
+
+    return ok_response(row_to_exercise(db, updated, include_history=True))
 
 
 @router.delete("/{exercise_id}")

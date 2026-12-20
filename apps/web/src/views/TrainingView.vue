@@ -15,6 +15,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { apiRequest } from '../lib/api';
 import {
+  EXERCISE_CATEGORY_BADGE_CLASSES,
+  EXERCISE_CATEGORY_LABELS,
   MUSCLE_GROUP_LABELS,
   formatPrSummary,
   getLocalTodayDate,
@@ -74,6 +76,7 @@ const filteredPickerExercises = computed(() => {
     (ex) =>
       ex.name.toLowerCase().includes(q) ||
       ex.equipment.toLowerCase().includes(q) ||
+      EXERCISE_CATEGORY_LABELS[ex.category].includes(q) ||
       MUSCLE_GROUP_LABELS[ex.muscleGroup].includes(q)
   );
 });
@@ -290,6 +293,12 @@ async function handleDeleteSet(entry: WorkoutEntryItem, setId: number) {
             class="px-4 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/50"
           >
             <div class="flex items-center gap-2 min-w-0">
+              <span
+                class="px-2 py-0.5 rounded-md text-[11px] font-medium"
+                :class="EXERCISE_CATEGORY_BADGE_CLASSES[entry.exercise.category]"
+              >
+                {{ EXERCISE_CATEGORY_LABELS[entry.exercise.category] }}
+              </span>
               <span
                 class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700"
               >
@@ -557,7 +566,7 @@ async function handleDeleteSet(entry: WorkoutEntryItem, setId: number) {
             <div>
               <div class="font-medium text-sm text-slate-900">{{ ex.name }}</div>
               <div class="text-xs text-slate-500 mt-0.5">
-                {{ MUSCLE_GROUP_LABELS[ex.muscleGroup] }} · {{ ex.equipment }}
+                {{ EXERCISE_CATEGORY_LABELS[ex.category] }} · {{ MUSCLE_GROUP_LABELS[ex.muscleGroup] }} · {{ ex.equipment }}
               </div>
             </div>
             <Plus class="w-4 h-4 text-emerald-600 shrink-0" />

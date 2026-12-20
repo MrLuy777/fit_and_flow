@@ -19,7 +19,12 @@ from fastapi import (
 from pydantic import BaseModel, Field
 
 from app.db import get_connection
-from app.modules.exercises.router import EquipmentType, MetricType, MuscleGroup
+from app.modules.exercises.router import (
+    EquipmentType,
+    ExerciseCategory,
+    MetricType,
+    MuscleGroup,
+)
 from app.modules.exercises.service import find_exercise_by_name
 from app.modules.imports.analyzer import get_public_ai_config, save_ai_config
 from app.modules.imports.bilibili import extract_bilibili_url
@@ -59,6 +64,7 @@ class UpdateImportConfigRequest(BaseModel):
 
 class UpdateDraftRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    category: Optional[ExerciseCategory] = None
     muscleGroup: Optional[MuscleGroup] = None
     equipment: Optional[EquipmentType] = None
     metricType: Optional[MetricType] = None
@@ -492,6 +498,7 @@ def update_draft(
     if not next_name:
         raise HTTPException(status_code=400, detail="动作名称不能为空")
 
+    next_category = data.get("category", existing["category"])
     next_muscle = data.get("muscleGroup", existing["muscle_group"])
     next_equipment = data.get("equipment", existing["equipment"])
     next_metric = data.get("metricType", existing["metric_type"])
@@ -516,7 +523,7 @@ def update_draft(
     if next_start is not None and next_end is not None and next_end <= next_start:
         raise HTTPException(status_code=400, detail="结束时间必须大于开始时间")
 
-    matched = find_exercise_by_name(db, next_name)
+    matched = find_exercise_by_name(db, next_name, category=next_category)
     matched_id = matched["id"] if matched else None
 
     clip_path = existing["clip_path"]
@@ -545,7 +552,7 @@ def update_draft(
         db.execute(
             """
             UPDATE exercise_drafts
-            SET name = ?, muscle_group = ?, equipment = ?, metric_type = ?,
+            SET name = ?, category = ?, muscle_group = ?, equipment = ?, metric_type = ?,
                 cues_json = ?, common_mistakes_json = ?, notes = ?,
                 start_sec = ?, end_sec = ?, clip_path = ?,
                 matched_exercise_id = ?, updated_at = datetime('now')
@@ -553,6 +560,7 @@ def update_draft(
             """,
             (
                 next_name,
+                next_category,
                 next_muscle,
                 next_equipment,
                 next_metric,

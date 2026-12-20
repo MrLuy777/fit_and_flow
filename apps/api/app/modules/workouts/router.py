@@ -97,6 +97,7 @@ def _serialize_session(
             we.sort_order,
             ex.id AS ex_id,
             ex.name AS ex_name,
+            ex.category AS ex_category,
             ex.muscle_group AS ex_muscle_group,
             ex.equipment AS ex_equipment,
             ex.metric_type AS ex_metric_type,
@@ -137,6 +138,7 @@ def _serialize_session(
                 "exercise": {
                     "id": er["ex_id"],
                     "name": er["ex_name"],
+                    "category": er["ex_category"],
                     "muscleGroup": er["ex_muscle_group"],
                     "equipment": er["ex_equipment"],
                     "metricType": er["ex_metric_type"],

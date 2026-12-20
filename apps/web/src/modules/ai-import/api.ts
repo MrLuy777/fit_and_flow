@@ -1,6 +1,7 @@
 import { apiRequest, apiUpload } from '../../lib/api';
 import type {
   EquipmentType,
+  ExerciseCategory,
   ExerciseDraftItem,
   ExerciseItem,
   ImportConfigStatus,
@@ -66,6 +67,7 @@ export function updateDraft(
   draftId: number,
   payload: {
     name?: string;
+    category?: ExerciseCategory;
     muscleGroup?: MuscleGroup;
     equipment?: EquipmentType;
     metricType?: MetricType;
