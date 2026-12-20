@@ -166,6 +166,75 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE exercise_drafts ADD COLUMN category TEXT NOT NULL DEFAULT 'strength';
         """,
     ),
+    (
+        "009_workout_plans_and_session_timer",
+        """
+        PRAGMA foreign_keys = OFF;
+
+        CREATE TABLE IF NOT EXISTS workout_plans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_workout_plans_user_order
+            ON workout_plans(user_id, sort_order, id);
+
+        CREATE TABLE IF NOT EXISTS workout_plan_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            plan_id INTEGER NOT NULL REFERENCES workout_plans(id) ON DELETE CASCADE,
+            exercise_id INTEGER NOT NULL REFERENCES exercises(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 1,
+            target_sets INTEGER NOT NULL DEFAULT 3,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_workout_plan_items_plan
+            ON workout_plan_items(plan_id, sort_order, id);
+        CREATE INDEX IF NOT EXISTS idx_workout_plan_items_exercise
+            ON workout_plan_items(exercise_id);
+
+        CREATE TABLE workout_sessions_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            session_date TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '今日训练',
+            notes TEXT NOT NULL DEFAULT '',
+            plan_id INTEGER REFERENCES workout_plans(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'in_progress',
+            started_at TEXT,
+            ended_at TEXT,
+            active_started_at REAL,
+            accumulated_sec INTEGER NOT NULL DEFAULT 0,
+            duration_sec INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT INTO workout_sessions_v2 (
+            id, user_id, session_date, title, notes, status,
+            accumulated_sec, duration_sec, created_at, updated_at
+        )
+        SELECT
+            id, user_id, session_date, title, notes, 'completed',
+            0, 0, created_at, updated_at
+        FROM workout_sessions;
+
+        DROP TABLE workout_sessions;
+        ALTER TABLE workout_sessions_v2 RENAME TO workout_sessions;
+
+        CREATE INDEX IF NOT EXISTS idx_workout_sessions_user_date
+            ON workout_sessions(user_id, session_date DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_workout_sessions_status
+            ON workout_sessions(user_id, status, id DESC);
+
+        PRAGMA foreign_keys = ON;
+        """,
+    ),
 ]
 
 

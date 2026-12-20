@@ -236,7 +236,7 @@ async function handleAddToTodayWorkout() {
         sessionDate: getLocalTodayDate(),
       }),
     });
-    router.push('/training');
+    router.push('/');
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '加入今日训练失败';
   } finally {

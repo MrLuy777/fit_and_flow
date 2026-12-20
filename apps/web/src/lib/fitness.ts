@@ -4,6 +4,7 @@ import type {
   ExerciseHistorySession,
   ExerciseHistorySet,
   ExercisePr,
+  LastExerciseRecord,
   MetricType,
   MuscleGroup,
   WorkoutSetItem,
@@ -200,4 +201,24 @@ export function getLocalTodayDate(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function formatTimerClock(totalSeconds: number | null | undefined): string {
+  const sec = Math.max(0, Math.floor(totalSeconds ?? 0));
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const rem = sec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0) {
+    return `${pad(hrs)}:${pad(mins)}:${pad(rem)}`;
+  }
+  return `${pad(mins)}:${pad(rem)}`;
+}
+
+export function formatLastRecord(
+  metricType: MetricType,
+  record: LastExerciseRecord | null | undefined
+): string | null {
+  if (!record) return null;
+  return formatSetItem(metricType, record);
 }

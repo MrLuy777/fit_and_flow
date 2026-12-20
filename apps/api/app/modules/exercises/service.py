@@ -62,6 +62,7 @@ def compute_exercise_pr(
     exercise_id: int,
     metric_type: str,
     exclude_session_date: Optional[str] = None,
+    exclude_session_id: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     query = """
         SELECT ws.id, ws.weight_kg, ws.reps, ws.duration_sec, ws.distance_m, sess.session_date
@@ -76,6 +77,9 @@ def compute_exercise_pr(
     if exclude_session_date is not None:
         query += " AND sess.session_date != ?"
         params.append(exclude_session_date)
+    if exclude_session_id is not None:
+        query += " AND sess.id != ?"
+        params.append(exclude_session_id)
 
     rows = db.execute(query, tuple(params)).fetchall()
     if not rows:

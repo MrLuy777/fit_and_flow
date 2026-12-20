@@ -154,22 +154,81 @@ export interface WorkoutEntryExerciseSummary {
   isArchived: boolean;
 }
 
+export interface LastExerciseRecord {
+  weightKg: number | null;
+  reps: number | null;
+  durationSec: number | null;
+  distanceM: number | null;
+  sessionDate: string;
+}
+
 export interface WorkoutEntryItem {
   id: number;
   exerciseId: number;
   sortOrder: number;
   exercise: WorkoutEntryExerciseSummary;
+  lastRecord: LastExerciseRecord | null;
   baselinePr: ExercisePr | null;
   currentPr: ExercisePr | null;
   sets: WorkoutSetItem[];
 }
+
+export type WorkoutSessionStatus = 'in_progress' | 'completed';
 
 export interface WorkoutSession {
   id: number | null;
   sessionDate: string;
   title: string;
   notes: string;
+  planId: number | null;
+  status: WorkoutSessionStatus;
+  startedAt: string | null;
+  endedAt: string | null;
+  activeStartedAt: number | null;
+  accumulatedSec: number;
+  durationSec: number;
+  elapsedSec: number;
+  serverNowEpoch: number;
   entries: WorkoutEntryItem[];
+}
+
+export interface WorkoutSessionSummary {
+  id: number;
+  sessionDate: string;
+  title: string;
+  planId: number | null;
+  status: WorkoutSessionStatus;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationSec: number;
+  entryCount: number;
+  completedEntryCount: number;
+  totalSets: number;
+  completedSets: number;
+  totalVolumeKg: number;
+}
+
+export interface WorkoutPlanItem {
+  id: number;
+  planId: number;
+  exerciseId: number;
+  sortOrder: number;
+  targetSets: number;
+  notes: string;
+  lastRecord: LastExerciseRecord | null;
+  exercise: WorkoutEntryExerciseSummary;
+}
+
+export interface WorkoutPlan {
+  id: number;
+  name: string;
+  description: string;
+  sortOrder: number;
+  itemCount: number;
+  categoryCounts: Record<ExerciseCategory, number>;
+  items: WorkoutPlanItem[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type VideoImportSourceType = 'bilibili_url' | 'upload';

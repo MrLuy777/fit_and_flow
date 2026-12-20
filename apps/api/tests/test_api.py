@@ -652,3 +652,176 @@ def test_auto_crop_pillarboxed_video_on_import_and_exercise(tmp_path: Path, monk
         )
         assert bad_trim.status_code == 400
 
+
+def test_training_plans_and_timed_workout_lifecycle(tmp_path: Path, monkeypatch):
+    with _make_client(tmp_path) as client:
+        # Create exercises across warmup, activation, strength, stretch
+        warmup_ex = client.post(
+            "/api/exercises",
+            json={
+                "name": "开合跳",
+                "category": "warmup",
+                "muscleGroup": "cardio",
+                "equipment": "自重",
+                "metricType": "duration",
+            },
+        ).json()["data"]
+
+        act_ex = client.post(
+            "/api/exercises",
+            json={
+                "name": "弹力带面拉",
+                "category": "activation",
+                "muscleGroup": "shoulders",
+                "equipment": "弹力带",
+                "metricType": "bodyweight_reps",
+            },
+        ).json()["data"]
+
+        bench_ex = client.post(
+            "/api/exercises",
+            json={
+                "name": "杠铃卧推",
+                "category": "strength",
+                "muscleGroup": "chest",
+                "equipment": "杠铃",
+                "metricType": "weighted_reps",
+            },
+        ).json()["data"]
+
+        stretch_ex = client.post(
+            "/api/exercises",
+            json={
+                "name": "胸肌拉伸",
+                "category": "stretch",
+                "muscleGroup": "chest",
+                "equipment": "自重",
+                "metricType": "duration",
+            },
+        ).json()["data"]
+
+        # Seed a completed historical workout for bench_ex (65kg x 8)
+        hist_sess = client.post(
+            "/api/workouts/entries",
+            json={"exerciseId": bench_ex["id"], "sessionDate": "2026-12-18"},
+        ).json()["data"]
+        hist_set_id = hist_sess["entries"][0]["sets"][0]["id"]
+        client.patch(
+            f"/api/workouts/sets/{hist_set_id}",
+            json={"weightKg": 65.0, "reps": 8, "completed": True},
+        )
+        client.post(f"/api/workouts/sessions/{hist_sess['id']}/finish")
+
+        # Create 2 plans and verify ordering + reordering
+        plan_a = client.post(
+            "/api/plans",
+            json={
+                "name": "推胸分化 A",
+                "description": "热身激活+卧推+拉伸",
+                "items": [
+                    {"exerciseId": warmup_ex["id"], "targetSets": 1},
+                    {"exerciseId": act_ex["id"], "targetSets": 2},
+                    {"exerciseId": bench_ex["id"], "targetSets": 3},
+                    {"exerciseId": stretch_ex["id"], "targetSets": 1},
+                ],
+            },
+        )
+        assert plan_a.status_code == 201
+        plan_a_data = plan_a.json()["data"]
+        assert plan_a_data["sortOrder"] == 1
+        assert plan_a_data["itemCount"] == 4
+        assert plan_a_data["categoryCounts"] == {
+            "warmup": 1,
+            "activation": 1,
+            "strength": 1,
+            "stretch": 1,
+        }
+
+        plan_b = client.post(
+            "/api/plans",
+            json={"name": "拉背分化 B", "items": [{"exerciseId": act_ex["id"], "targetSets": 2}]},
+        ).json()["data"]
+        assert plan_b["sortOrder"] == 2
+
+        reordered = client.patch(
+            "/api/plans/reorder",
+            json={"planIds": [plan_b["id"], plan_a_data["id"]]},
+        ).json()["data"]
+        assert [p["id"] for p in reordered] == [plan_b["id"], plan_a_data["id"]]
+        assert reordered[0]["sortOrder"] == 1
+        assert reordered[1]["sortOrder"] == 2
+
+        # Start timed workout from plan_a with deterministic clock progression
+        fake_now = [1000.0]
+        monkeypatch.setattr("app.modules.workouts.router.time.time", lambda: fake_now[0])
+
+        started = client.post(
+            "/api/workouts/sessions/start",
+            json={"planId": plan_a_data["id"], "sessionDate": "2026-12-20"},
+        )
+        assert started.status_code == 201
+        sess = started.json()["data"]
+        assert sess["status"] == "in_progress"
+        assert sess["title"] == "推胸分化 A"
+        assert sess["activeStartedAt"] == 1000.0
+        assert len(sess["entries"]) == 4
+
+        # Verify auto-fill from most recent completed weight (65kg x 8) on bench_ex
+        bench_entry = next(e for e in sess["entries"] if e["exerciseId"] == bench_ex["id"])
+        assert len(bench_entry["sets"]) == 3
+        assert bench_entry["lastRecord"]["weightKg"] == 65.0
+        assert all(s["weightKg"] == 65.0 and s["reps"] == 8 and not s["completed"] for s in bench_entry["sets"])
+
+        # Card batch update: change weight to 70kg, targetSets to 4, then click card to complete
+        patched_entry = client.patch(
+            f"/api/workouts/entries/{bench_entry['id']}",
+            json={"weightKg": 70.0, "targetSets": 4, "completed": True},
+        ).json()["data"]
+        assert len(patched_entry["sets"]) == 4
+        assert all(s["weightKg"] == 70.0 and s["reps"] == 8 and s["completed"] for s in patched_entry["sets"])
+
+        # Also test shrinking targetSets down to 2
+        shrunk_entry = client.patch(
+            f"/api/workouts/entries/{bench_entry['id']}",
+            json={"targetSets": 2},
+        ).json()["data"]
+        assert len(shrunk_entry["sets"]) == 2
+        assert all(s["completed"] for s in shrunk_entry["sets"])
+
+        # Advance clock by 120s and finish workout -> stops timer & generates report
+        fake_now[0] = 1120.0
+        finished = client.post(f"/api/workouts/sessions/{sess['id']}/finish").json()["data"]
+        assert finished["status"] == "completed"
+        assert finished["activeStartedAt"] is None
+        assert finished["durationSec"] == 120
+        assert finished["accumulatedSec"] == 120
+        assert finished["endedAt"] is not None
+
+        # Active endpoint should now return None
+        assert client.get("/api/workouts/active").json()["data"] is None
+
+        # Resume workout at t=1500 -> returns to in_progress keeping 120s accumulated
+        fake_now[0] = 1500.0
+        resumed = client.post(f"/api/workouts/sessions/{sess['id']}/resume").json()["data"]
+        assert resumed["status"] == "in_progress"
+        assert resumed["endedAt"] is None
+        assert resumed["accumulatedSec"] == 120
+        assert resumed["activeStartedAt"] == 1500.0
+
+        # Active endpoint returns the resumed session
+        assert client.get("/api/workouts/active").json()["data"]["id"] == sess["id"]
+
+        # Advance 45s and finish again -> total duration should be 165s
+        fake_now[0] = 1545.0
+        finished_again = client.post(f"/api/workouts/sessions/{sess['id']}/finish").json()["data"]
+        assert finished_again["status"] == "completed"
+        assert finished_again["durationSec"] == 165
+
+        # Session history summary includes the session
+        history = client.get("/api/workouts/sessions").json()["data"]
+        match = next(h for h in history if h["id"] == sess["id"])
+        assert match["durationSec"] == 165
+        assert match["completedSets"] == 2
+        assert match["totalVolumeKg"] == 2 * 70.0 * 8
+
+

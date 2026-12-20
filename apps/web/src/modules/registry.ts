@@ -1,15 +1,15 @@
 import {
   BookOpen,
   CheckSquare,
-  Dumbbell,
-  LayoutDashboard,
+  ClipboardList,
+  Play,
   Sparkles,
   Utensils,
 } from 'lucide-vue-next';
 import type { Component } from 'vue';
 
 export type ModuleId =
-  | 'dashboard'
+  | 'start_training'
   | 'tasks'
   | 'training'
   | 'exercises'
@@ -28,30 +28,21 @@ export interface AppModule {
 
 export const APP_MODULES: AppModule[] = [
   {
-    id: 'dashboard',
+    id: 'start_training',
     path: '/',
-    label: '总览',
-    shortLabel: '总览',
-    description: '今日概览、服务状态与局域网入口',
-    icon: LayoutDashboard,
-    ready: true,
-  },
-  {
-    id: 'tasks',
-    path: '/tasks',
-    label: '日常事项',
-    shortLabel: '事项',
-    description: '待办清单、习惯打卡与分类管理',
-    icon: CheckSquare,
+    label: '开始训练',
+    shortLabel: '开练',
+    description: '选择训练计划，按热身·激活·力量·拉伸分阶段计时并生成报告',
+    icon: Play,
     ready: true,
   },
   {
     id: 'training',
     path: '/training',
     label: '训练计划',
-    shortLabel: '训练',
-    description: '训练记录、组数容量与 PR 追踪',
-    icon: Dumbbell,
+    shortLabel: '计划',
+    description: '训练计划卡片管理、动作组合与顺序编排',
+    icon: ClipboardList,
     ready: true,
   },
   {
@@ -61,6 +52,15 @@ export const APP_MODULES: AppModule[] = [
     shortLabel: '动作',
     description: '自定义动作、视频演示、历史容量与 PR',
     icon: BookOpen,
+    ready: true,
+  },
+  {
+    id: 'tasks',
+    path: '/tasks',
+    label: '日常事项',
+    shortLabel: '事项',
+    description: '待办清单、习惯打卡与分类管理',
+    icon: CheckSquare,
     ready: true,
   },
   {
