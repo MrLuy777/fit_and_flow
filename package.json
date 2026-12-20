@@ -1,0 +1,19 @@
+{
+  "name": "fit-and-flow",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Personal & multi-user platform for daily tasks, fitness, and diet (FastAPI + Vue 3 + MiniApp)",
+  "scripts": {
+    "dev:api": "cd apps/api && uv run uvicorn app.main:app --host 0.0.0.0 --port 3000 --reload",
+    "dev:web": "pnpm --filter @fit-and-flow/web dev",
+    "dev": "pnpm --parallel dev:api dev:web",
+    "build": "pnpm --filter @fit-and-flow/web build",
+    "start": "cd apps/api && uv run uvicorn app.main:app --host 0.0.0.0 --port 3000",
+    "typecheck": "pnpm --filter @fit-and-flow/web typecheck",
+    "test": "cd apps/api && uv run pytest -v"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}
