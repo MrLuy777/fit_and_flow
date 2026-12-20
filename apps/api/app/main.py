@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
-from app.db import init_database
+from app.db import get_connection, init_database
 from app.modules.exercises.router import router as exercises_router
 from app.modules.imports.router import router as imports_router
 from app.modules.system.router import router as system_router
@@ -23,6 +23,21 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         init_database(settings.db_path)
+        conn = get_connection(settings.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE video_imports
+                    SET status = CASE WHEN video_path IS NOT NULL AND video_path != '' THEN 'analysis_failed' ELSE 'failed' END,
+                        error_message = '服务重启中断了后台任务，点击「AI 重新拆解」即可继续（已提取的本地时间轴会保留）。',
+                        progress_message = '后台任务因服务重启中断，可点击「AI 重新拆解」继续。',
+                        updated_at = datetime('now')
+                    WHERE status IN ('pending', 'downloading', 'transcribing', 'analyzing')
+                    """
+                )
+        finally:
+            conn.close()
         yield
 
     app = FastAPI(

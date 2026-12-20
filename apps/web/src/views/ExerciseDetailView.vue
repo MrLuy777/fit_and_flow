@@ -6,6 +6,7 @@ import {
   Award,
   Check,
   CheckCircle2,
+  Crop,
   Edit3,
   Film,
   History,
@@ -42,6 +43,8 @@ const notesDraft = ref('');
 const savingNotes = ref(false);
 const notesSavedHint = ref(false);
 const uploadingVideo = ref(false);
+const croppingVideo = ref(false);
+const cropNotice = ref<string | null>(null);
 const addingToWorkout = ref(false);
 
 const exerciseId = computed(() => Number(route.params.id));
@@ -141,6 +144,25 @@ async function handleDeleteVideo() {
     );
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '移除视频失败';
+  }
+}
+
+async function handleAutoCropVideo() {
+  if (!exercise.value) return;
+  croppingVideo.value = true;
+  cropNotice.value = null;
+  errorMessage.value = null;
+  try {
+    const res = await apiRequest<{ cropped: boolean; message: string; exercise: ExerciseItem }>(
+      `/api/exercises/${exercise.value.id}/auto-crop`,
+      { method: 'POST' }
+    );
+    exercise.value = res.exercise;
+    cropNotice.value = res.message;
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : '去黑边失败';
+  } finally {
+    croppingVideo.value = false;
   }
 }
 
@@ -279,6 +301,17 @@ async function handleAddToTodayWorkout() {
           </div>
 
           <div class="flex items-center gap-2">
+            <button
+              v-if="exercise.videoUrl"
+              type="button"
+              :disabled="croppingVideo"
+              @click="handleAutoCropVideo"
+              class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-xs font-medium text-slate-700 disabled:opacity-50 transition"
+            >
+              <Crop class="w-3.5 h-3.5" />
+              <span>{{ croppingVideo ? '去黑边中...' : '自动去黑边' }}</span>
+            </button>
+
             <label
               class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-xs font-medium text-slate-700 cursor-pointer transition"
             >
@@ -300,19 +333,26 @@ async function handleAddToTodayWorkout() {
               class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-rose-600 hover:bg-rose-50 transition"
             >
               <Trash2 class="w-3.5 h-3.5" />
-              移除
+              <span>移除</span>
             </button>
           </div>
         </div>
 
-        <div v-if="exercise.videoUrl" class="rounded-xl overflow-hidden bg-slate-950">
+        <div
+          v-if="cropNotice"
+          class="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200/80 text-xs text-emerald-800"
+        >
+          {{ cropNotice }}
+        </div>
+
+        <div v-if="exercise.videoUrl" class="flex justify-center rounded-xl bg-slate-100/80 p-2">
           <video
-            :key="exercise.videoUrl"
+            :key="exercise.videoUrl + exercise.updatedAt"
             :src="exercise.videoUrl"
             controls
             playsinline
             preload="metadata"
-            class="w-full max-h-[420px] mx-auto"
+            class="w-auto max-w-full max-h-[420px] rounded-lg bg-black shadow-xs"
           ></video>
         </div>
 

@@ -23,13 +23,6 @@ class Settings:
         return self.data_dir / "uploads" / "imports"
 
     @property
-    def douyin_cookies_path(self) -> Path:
-        env_path = os.getenv("DOUYIN_COOKIES_FILE")
-        if env_path:
-            return Path(env_path).resolve()
-        return self.data_dir / "douyin_cookies.txt"
-
-    @property
     def ai_config_path(self) -> Path:
         return self.data_dir / "ai_import_config.json"
 
@@ -41,7 +34,7 @@ class Settings:
 
     @property
     def asr_model_name(self) -> str:
-        return os.getenv("ASR_MODEL", "small")
+        return os.getenv("ASR_MODEL", "large-v3-turbo")
 
     @property
     def asr_device(self) -> str:

@@ -1,38 +1,60 @@
 import json
+import mimetypes
 import sqlite3
+from pathlib import Path
 from typing import Literal, Optional
+from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, Field
 
 from app.db import get_connection
 from app.modules.exercises.router import EquipmentType, MetricType, MuscleGroup
 from app.modules.exercises.service import find_exercise_by_name
 from app.modules.imports.analyzer import get_public_ai_config, save_ai_config
-from app.modules.imports.extractors import extract_douyin_url
+from app.modules.imports.bilibili import extract_bilibili_url
 from app.modules.imports.service import (
     analyze_import_background_task,
+    append_import_progress,
     approve_draft_to_exercise,
-    fetch_douyin_video_task,
+    fetch_bilibili_video_task,
     row_to_draft,
     row_to_import,
     sync_import_review_status,
 )
 from app.schemas.common import ok_response
-from app.utils.media import safe_remove_file, stream_media_file, trim_or_copy_video
+from app.utils.media import (
+    crop_video_black_bars,
+    generate_thumbnail,
+    probe_video,
+    safe_remove_file,
+    stream_media_file,
+    trim_or_copy_video,
+)
+
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".m4v"}
+MAX_VIDEO_BYTES = 200 * 1024 * 1024
 
 
-class CreateDouyinImportRequest(BaseModel):
+class CreateBilibiliImportRequest(BaseModel):
     shareText: str = Field(min_length=1, max_length=2000)
 
 
 class UpdateImportConfigRequest(BaseModel):
-    cookiesText: Optional[str] = Field(default=None, max_length=200_000)
     provider: Optional[Literal["gemini", "openai"]] = None
     apiKey: Optional[str] = Field(default=None, max_length=500)
     model: Optional[str] = Field(default=None, max_length=120)
     baseUrl: Optional[str] = Field(default=None, max_length=300)
-    asrModel: Optional[Literal["small", "medium", "large-v3-turbo"]] = None
 
 
 class UpdateDraftRequest(BaseModel):
@@ -71,64 +93,7 @@ def stream_import_media(filename: str, request: Request):
 
 @router.get("/config")
 def get_import_config(request: Request):
-    settings = request.app.state.settings
-    cookies_path = settings.douyin_cookies_path
-    cookie_lines = 0
-    if cookies_path.is_file():
-        cookie_lines = len(
-            [
-                line
-                for line in cookies_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-                if line.strip() and not line.strip().startswith("#")
-            ]
-        )
-
-    ai_cfg = get_public_ai_config(settings)
-    return ok_response(
-        {
-            "hasCookies": cookie_lines > 0,
-            "cookiesLineCount": cookie_lines,
-            **ai_cfg,
-        }
-    )
-
-
-def _normalize_douyin_cookies(raw: str) -> str:
-    """Ensure saved cookies conform to Netscape MozillaCookieJar format."""
-    cleaned = raw.strip()
-    if not cleaned:
-        return ""
-
-    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
-    # Check if input is tab-separated Netscape format
-    has_netscape_rows = any(
-        not line.startswith("#") and "\t" in line for line in lines
-    )
-    if has_netscape_rows:
-        has_header = lines[0].startswith("# Netscape HTTP Cookie File") or lines[0].startswith(
-            "# HTTP Cookie File"
-        )
-        if has_header:
-            return "\n".join(lines) + "\n"
-        return "# Netscape HTTP Cookie File\n" + "\n".join(lines) + "\n"
-
-    # Otherwise treat as raw HTTP `Cookie: k1=v1; k2=v2` header string
-    header_body = cleaned
-    if header_body.lower().startswith("cookie:"):
-        header_body = header_body.split(":", 1)[1].strip()
-
-    netscape_rows = ["# Netscape HTTP Cookie File"]
-    for part in header_body.split(";"):
-        part = part.strip()
-        if "=" not in part:
-            continue
-        k, v = part.split("=", 1)
-        k = k.strip()
-        v = v.strip()
-        if k:
-            netscape_rows.append(f".douyin.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}")
-
-    return ("\n".join(netscape_rows) + "\n") if len(netscape_rows) > 1 else ""
+    return ok_response(get_public_ai_config(request.app.state.settings))
 
 
 @router.put("/config")
@@ -136,16 +101,7 @@ def update_import_config(payload: UpdateImportConfigRequest, request: Request):
     settings = request.app.state.settings
     data = payload.model_dump(exclude_unset=True)
 
-    if "cookiesText" in data:
-        cookies_path = settings.douyin_cookies_path
-        normalized = _normalize_douyin_cookies(payload.cookiesText or "")
-        if not normalized:
-            cookies_path.unlink(missing_ok=True)
-        else:
-            cookies_path.parent.mkdir(parents=True, exist_ok=True)
-            cookies_path.write_text(normalized, encoding="utf-8")
-
-    if any(k in data for k in ("provider", "apiKey", "model", "baseUrl", "asrModel")):
+    if any(k in data for k in ("provider", "apiKey", "model", "baseUrl")):
         current = get_public_ai_config(settings)
         save_ai_config(
             settings,
@@ -153,10 +109,9 @@ def update_import_config(payload: UpdateImportConfigRequest, request: Request):
             api_key=payload.apiKey if "apiKey" in data else None,
             model=payload.model if payload.model is not None else current["model"],
             base_url=payload.baseUrl if payload.baseUrl is not None else current["baseUrl"],
-            asr_model=payload.asrModel if payload.asrModel is not None else current["asrModel"],
         )
 
-    return get_import_config(request)
+    return ok_response(get_public_ai_config(settings))
 
 
 @router.get("")
@@ -172,19 +127,19 @@ def list_imports(db: sqlite3.Connection = Depends(_get_db)):
     return ok_response([row_to_import(db, r) for r in rows])
 
 
-@router.post("/douyin", status_code=status.HTTP_201_CREATED)
-def create_douyin_import(
-    payload: CreateDouyinImportRequest,
+@router.post("/bilibili", status_code=status.HTTP_201_CREATED)
+def create_bilibili_import(
+    payload: CreateBilibiliImportRequest,
     background_tasks: BackgroundTasks,
     request: Request,
     db: sqlite3.Connection = Depends(_get_db),
 ):
     share_text = payload.shareText.strip()
-    extracted_url = extract_douyin_url(share_text)
+    extracted_url = extract_bilibili_url(share_text)
     if not extracted_url:
         raise HTTPException(
             status_code=400,
-            detail="未识别到有效的抖音视频链接（需包含 v.douyin.com 或 douyin.com）",
+            detail="未识别到有效的 B站视频链接（需包含 bilibili.com/video/BV... 或 b23.tv/...）",
         )
 
     with db:
@@ -193,17 +148,106 @@ def create_douyin_import(
             INSERT INTO video_imports (
                 user_id, source_type, share_text, source_url, status
             )
-            VALUES (1, 'douyin_url', ?, ?, 'pending')
+            VALUES (1, 'bilibili_url', ?, ?, 'pending')
             """,
             (share_text, extracted_url),
         )
         import_id = cur.lastrowid
-        row = db.execute(
-            "SELECT * FROM video_imports WHERE id = ?", (import_id,)
-        ).fetchone()
+
+    append_import_progress(
+        db,
+        import_id,
+        "pending",
+        f"已识别 B站视频链接（{extracted_url}），正在排队准备拉取...",
+    )
+    row = db.execute("SELECT * FROM video_imports WHERE id = ?", (import_id,)).fetchone()
 
     background_tasks.add_task(
-        fetch_douyin_video_task, import_id, request.app.state.settings
+        fetch_bilibili_video_task, import_id, request.app.state.settings
+    )
+    return ok_response(row_to_import(db, row))
+
+
+@router.post("/upload", status_code=status.HTTP_201_CREATED)
+async def upload_video_for_ai_import(
+    background_tasks: BackgroundTasks,
+    request: Request,
+    file: UploadFile = File(...),
+    title: str = Form(default=""),
+    db: sqlite3.Connection = Depends(_get_db),
+):
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 mp4、mov、webm、m4v 格式的本地视频文件",
+        )
+
+    imports_dir = request.app.state.settings.imports_dir
+    imports_dir.mkdir(parents=True, exist_ok=True)
+    video_filename = f"imp_{uuid4().hex[:12]}{ext}"
+    dest_path = imports_dir / video_filename
+
+    total_bytes = 0
+    try:
+        with open(dest_path, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_VIDEO_BYTES:
+                    raise HTTPException(status_code=400, detail="视频文件不能超过 200MB")
+                out.write(chunk)
+    except Exception:
+        dest_path.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+    if total_bytes == 0:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="上传的视频文件为空")
+
+    probe = probe_video(dest_path)
+    thumb_filename = f"{Path(video_filename).stem}_thumb.jpg"
+    has_thumb = generate_thumbnail(dest_path, imports_dir / thumb_filename)
+    mime_type = file.content_type or mimetypes.guess_type(str(dest_path))[0] or "video/mp4"
+    effective_title = title.strip() or Path(file.filename or "本地导入视频").stem
+
+    with db:
+        cur = db.execute(
+            """
+            INSERT INTO video_imports (
+                user_id, source_type, share_text, source_url, title, status,
+                video_path, video_mime, thumbnail_path, duration_sec, width, height, file_size_bytes
+            )
+            VALUES (1, 'upload', '', '', ?, 'pending', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                effective_title[:200],
+                video_filename,
+                mime_type,
+                thumb_filename if has_thumb else None,
+                probe["duration_sec"],
+                probe["width"],
+                probe["height"],
+                probe["file_size_bytes"],
+            ),
+        )
+        import_id = cur.lastrowid
+
+    size_mb = round((probe["file_size_bytes"] or 0) / (1024 * 1024), 1)
+    append_import_progress(
+        db,
+        import_id,
+        "upload",
+        f"离线视频上传完成（{probe['width'] or '?'}×{probe['height'] or '?'}，{size_mb}MB），已加入本机转写队列...",
+    )
+    row = db.execute("SELECT * FROM video_imports WHERE id = ?", (import_id,)).fetchone()
+
+    background_tasks.add_task(
+        analyze_import_background_task, import_id, request.app.state.settings
     )
     return ok_response(row_to_import(db, row))
 
@@ -233,7 +277,7 @@ def trigger_ai_analysis(
     if not row:
         raise HTTPException(status_code=404, detail="视频导入记录不存在")
     if not row["video_path"]:
-        raise HTTPException(status_code=400, detail="视频尚未下载完成")
+        raise HTTPException(status_code=400, detail="视频文件未就绪")
 
     with db:
         db.execute(
@@ -248,6 +292,108 @@ def trigger_ai_analysis(
         analyze_import_background_task, import_id, request.app.state.settings
     )
     return ok_response(row_to_import(db, updated))
+
+
+@router.post("/{import_id}/auto-crop")
+def auto_crop_import_video(
+    import_id: int,
+    request: Request,
+    db: sqlite3.Connection = Depends(_get_db),
+):
+    row = db.execute(
+        "SELECT * FROM video_imports WHERE id = ? AND user_id = 1",
+        (import_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="视频导入记录不存在")
+    if not row["video_path"]:
+        raise HTTPException(status_code=400, detail="视频文件未就绪")
+
+    imports_dir = request.app.state.settings.imports_dir
+    source_video = (imports_dir / row["video_path"]).resolve()
+    if not source_video.is_file():
+        raise HTTPException(status_code=404, detail="源视频文件不存在")
+
+    new_filename = f"imp_{import_id}_crop_{uuid4().hex[:8]}.mp4"
+    dest_video = imports_dir / new_filename
+    try:
+        cropped, rect = crop_video_black_bars(source_video, dest_video)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not cropped:
+        return ok_response(
+            {
+                "cropped": False,
+                "message": "未检测到明显的纯黑边框（视频本身可能已是原生竖屏）",
+                "importItem": row_to_import(db, row),
+            }
+        )
+
+    probe = probe_video(dest_video)
+    thumb_filename = f"{Path(new_filename).stem}_thumb.jpg"
+    has_thumb = generate_thumbnail(dest_video, imports_dir / thumb_filename)
+
+    old_video = row["video_path"]
+    old_thumb = row["thumbnail_path"]
+
+    with db:
+        db.execute(
+            """
+            UPDATE video_imports
+            SET video_path = ?,
+                video_mime = 'video/mp4',
+                thumbnail_path = ?,
+                width = ?,
+                height = ?,
+                file_size_bytes = ?,
+                updated_at = datetime('now')
+            WHERE id = ? AND user_id = 1
+            """,
+            (
+                new_filename,
+                thumb_filename if has_thumb else old_thumb,
+                probe["width"],
+                probe["height"],
+                probe["file_size_bytes"],
+                import_id,
+            ),
+        )
+
+    if old_video and old_video != new_filename:
+        safe_remove_file(imports_dir, old_video)
+    if has_thumb and old_thumb and old_thumb != thumb_filename:
+        safe_remove_file(imports_dir, old_thumb)
+
+    # Re-slice any pending draft clips from the newly cropped video
+    pending_drafts = db.execute(
+        "SELECT id, start_sec, end_sec, clip_path FROM exercise_drafts WHERE import_id = ? AND review_status = 'pending'",
+        (import_id,),
+    ).fetchall()
+    for pd in pending_drafts:
+        clip_name = f"draft_{import_id}_{pd['id']}_{uuid4().hex[:6]}.mp4"
+        try:
+            trim_or_copy_video(dest_video, imports_dir / clip_name, pd["start_sec"], pd["end_sec"])
+            with db:
+                db.execute(
+                    "UPDATE exercise_drafts SET clip_path = ?, updated_at = datetime('now') WHERE id = ?",
+                    (clip_name, pd["id"]),
+                )
+            if pd["clip_path"] and pd["clip_path"] != clip_name:
+                safe_remove_file(imports_dir, pd["clip_path"])
+        except Exception:
+            safe_remove_file(imports_dir, clip_name)
+
+    msg = f"已自动裁切视频黑边（新分辨率 {rect[0]}×{rect[1]}）"
+    append_import_progress(db, import_id, "crop", msg)
+    refreshed = db.execute("SELECT * FROM video_imports WHERE id = ?", (import_id,)).fetchone()
+    return ok_response(
+        {
+            "cropped": True,
+            "message": msg,
+            "importItem": row_to_import(db, refreshed),
+        }
+    )
 
 
 @router.post("/{import_id}/approve-all")

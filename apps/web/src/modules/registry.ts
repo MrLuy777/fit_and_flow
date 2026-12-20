@@ -77,7 +77,7 @@ export const APP_MODULES: AppModule[] = [
     path: '/ai-import',
     label: 'AI动作库导入',
     shortLabel: 'AI导入',
-    description: '输入抖音视频链接，AI拆解动作并人工审核入库',
+    description: 'B站链接一键导入或离线视频上传，AI拆解动作并审核入库',
     icon: Sparkles,
     ready: true,
   },

@@ -32,8 +32,9 @@ SYSTEM_PROMPT = f"""你是一个专业的健身动作整理助手。
 
 要求：
 1. 仅输出合法 JSON，不要输出 Markdown 代码块或任何额外解释文字。
-2. startSec 和 endSec 请严格参照时间轴中该动作讲解/演示的起止时间，后续将用于本地视频自动切片供人工微调。
-3. 如果语音中有口误或同音错别字（如把“肱三头肌”识别成同音词），请按健身专业术语自动纠偏。"""
+2. **完整覆盖从视频开头到结尾的全部训练内容，严禁跳过开头的「热身、泡沫轴放松、筋膜松解、拉伸、关节活动度与激活练习」**！这些热身/放松/激活动作必须与正式训练动作一样逐一拆解成独立条目（器械可选“自重 / 弹力带 / 其他”，度量方式按实际讲解选 `duration` 计时或 `bodyweight_reps`）。
+3. startSec 和 endSec 请严格参照时间轴中该动作讲解/演示的起止时间，后续将用于本地视频自动切片供人工微调。
+4. 如果语音中有口误或同音错别字（如把“肱三头肌”识别成同音词），请按健身专业术语自动纠偏。"""
 
 
 class AIConfigMissingError(RuntimeError):
@@ -93,7 +94,7 @@ def load_ai_config(settings: Settings) -> AIConfig:
 
     if not api_key:
         raise AIConfigMissingError(
-            "本地语音时间轴已提取完成，但尚未配置纯文本 LLM 的 API Key（支持 DeepSeek / 通义千问 / Gemini / 本地 Ollama）。请在右上角「AI 与 Cookie 设置」中配置后点击「AI 重新拆解」。"
+            "本地语音时间轴已提取完成，但尚未配置纯文本 LLM 的 API Key（支持 DeepSeek / 通义千问 / Gemini / 本地 Ollama）。请在右上角「AI 模型设置」中配置后点击「AI 重新拆解」。"
         )
 
     if provider == "gemini":
@@ -114,7 +115,6 @@ def save_ai_config(
     api_key: Optional[str],
     model: str,
     base_url: str,
-    asr_model: Optional[str] = None,
 ) -> dict[str, Any]:
     existing: dict[str, Any] = {}
     if settings.ai_config_path.is_file():
@@ -124,17 +124,11 @@ def save_ai_config(
             existing = {}
 
     next_key = existing.get("apiKey", "") if api_key is None else api_key.strip()
-    next_asr = (
-        asr_model.strip()
-        if asr_model is not None and asr_model.strip()
-        else str(existing.get("asrModel") or settings.asr_model_name)
-    )
     data = {
         "provider": provider if provider in ("gemini", "openai") else "openai",
         "apiKey": next_key,
         "model": model.strip(),
         "baseUrl": base_url.strip(),
-        "asrModel": next_asr,
     }
     settings.ai_config_path.parent.mkdir(parents=True, exist_ok=True)
     settings.ai_config_path.write_text(
@@ -159,14 +153,12 @@ def get_public_ai_config(settings: Settings) -> dict[str, Any]:
     file_key = str(file_cfg.get("apiKey") or "").strip()
     env_key = os.getenv("GEMINI_API_KEY" if provider == "gemini" else "OPENAI_API_KEY", "").strip()
     has_key = bool(file_key or env_key or (provider == "openai" and base_url and _is_local_base_url(base_url)))
-    asr_model = str(file_cfg.get("asrModel") or settings.asr_model_name).strip() or "small"
 
     return {
         "hasAiKey": has_key,
         "provider": provider,
         "model": str(file_cfg.get("model") or os.getenv("AI_MODEL") or ""),
         "baseUrl": base_url,
-        "asrModel": asr_model,
     }
 
 
@@ -256,17 +248,31 @@ def _build_user_prompt(
     transcript_segments: list[dict[str, Any]],
     title: str,
     duration_sec: Optional[float],
+    metadata: Optional[dict[str, Any]] = None,
 ) -> str:
     timeline_text = format_transcript_timeline(transcript_segments)
-    return (
-        f"视频标题/文案：{title or '无'}\n"
-        f"视频总时长：{duration_sec or '未知'} 秒\n\n"
-        f"本地语音识别时间轴：\n{timeline_text}"
-    )
+    parts = [
+        f"视频标题/文案：{title or '无'}",
+        f"视频总时长：{duration_sec or '未知'} 秒",
+    ]
+    if metadata:
+        chapters = metadata.get("chapters") or []
+        if chapters:
+            ch_lines = [
+                f"- [{float(c.get('start', 0)):.1f}s - {float(c.get('end', 0)):.1f}s] {c.get('title', '')}"
+                for c in chapters
+            ]
+            parts.append("视频章节标记：\n" + "\n".join(ch_lines))
+        desc = str(metadata.get("description") or "").strip()
+        if desc:
+            parts.append(f"视频简介：\n{desc[:800]}")
+
+    parts.append(f"本地语音识别时间轴：\n{timeline_text}")
+    return "\n\n".join(parts)
 
 
 def _call_openai_text(user_prompt: str, cfg: AIConfig) -> str:
-    with httpx.Client(timeout=90.0) as client:
+    with httpx.Client(timeout=180.0) as client:
         res = client.post(
             f"{cfg.base_url}/chat/completions",
             headers={"Authorization": f"Bearer {cfg.api_key}"},
@@ -286,7 +292,7 @@ def _call_openai_text(user_prompt: str, cfg: AIConfig) -> str:
 
 
 def _call_gemini_text(user_prompt: str, cfg: AIConfig) -> str:
-    with httpx.Client(timeout=90.0) as client:
+    with httpx.Client(timeout=180.0) as client:
         res = client.post(
             f"{cfg.base_url}/v1beta/models/{cfg.model}:generateContent?key={cfg.api_key}",
             json={
@@ -307,13 +313,14 @@ def analyze_transcript_to_drafts(
     title: str,
     duration_sec: Optional[float],
     settings: Settings,
+    metadata: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """Send pure-text prompt + ASR timeline to LLM (no video bytes sent) and normalize drafts."""
     if not transcript_segments:
         raise ValueError("语音时间轴为空，无法进行纯文本动作拆解")
 
     cfg = load_ai_config(settings)
-    user_prompt = _build_user_prompt(transcript_segments, title, duration_sec)
+    user_prompt = _build_user_prompt(transcript_segments, title, duration_sec, metadata)
     if cfg.provider == "gemini":
         raw_text = _call_gemini_text(user_prompt, cfg)
     else:

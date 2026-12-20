@@ -216,14 +216,14 @@ async function handleReject() {
     </div>
 
     <!-- Auto-sliced Clip Preview -->
-    <div v-if="draft.clipUrl" class="rounded-xl overflow-hidden bg-slate-950">
+    <div v-if="draft.clipUrl" class="flex justify-center rounded-xl bg-slate-100/80 p-2">
       <video
         :key="draft.clipUrl + draft.updatedAt"
         :src="draft.clipUrl"
         controls
         playsinline
         preload="metadata"
-        class="w-full max-h-64 mx-auto"
+        class="w-auto max-w-full max-h-72 rounded-lg bg-black shadow-xs"
       ></video>
     </div>
 

@@ -2,6 +2,7 @@
 
 Running in a short-lived subprocess keeps GPU memory isolated from the FastAPI
 server process and guarantees CUDA VRAM is fully released after transcription.
+Only pre-downloaded local HuggingFace Hub caches are loaded (`local_files_only=True`).
 """
 
 import argparse
@@ -33,7 +34,7 @@ def _preload_uv_cuda_libs() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--audio", required=True)
-    parser.add_argument("--model", default="small")
+    parser.add_argument("--model", default="large-v3-turbo")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--language", default="zh")
     args = parser.parse_args()
@@ -52,24 +53,31 @@ def main() -> int:
             compute_type=compute_type,
             local_files_only=True,
         )
-    except Exception:
-        try:
-            model = WhisperModel(
-                args.model,
-                device=args.device,
-                compute_type=compute_type,
-                local_files_only=False,
-            )
-        except Exception:
-            if args.device != "cpu":
+    except Exception as first_err:
+        if args.device != "cpu":
+            try:
                 model = WhisperModel(
                     args.model,
                     device="cpu",
                     compute_type="int8",
                     local_files_only=True,
                 )
-            else:
-                raise
+            except Exception:
+                print(
+                    f"未在本地 HuggingFace 缓存 (~/.cache/huggingface/hub) 找到模型 '{args.model}'。"
+                    "本仓仅支持手动预先下载语音模型，请先按 docs/guides/06-ai-import.md 中的命令下载后重试。"
+                    f"（原始错误: {first_err}）",
+                    file=sys.stderr,
+                )
+                return 2
+        else:
+            print(
+                f"未在本地 HuggingFace 缓存 (~/.cache/huggingface/hub) 找到模型 '{args.model}'。"
+                "本仓仅支持手动预先下载语音模型，请先按 docs/guides/06-ai-import.md 中的命令下载后重试。"
+                f"（原始错误: {first_err}）",
+                file=sys.stderr,
+            )
+            return 2
 
     segments, _info = model.transcribe(
         args.audio,

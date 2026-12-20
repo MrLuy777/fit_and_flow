@@ -1,4 +1,4 @@
-import { apiRequest } from '../../lib/api';
+import { apiRequest, apiUpload } from '../../lib/api';
 import type {
   EquipmentType,
   ExerciseDraftItem,
@@ -13,17 +13,31 @@ export function listImports() {
   return apiRequest<VideoImportItem[]>('/api/imports');
 }
 
-export function createDouyinImport(shareText: string) {
-  return apiRequest<VideoImportItem>('/api/imports/douyin', {
+export function createBilibiliImport(shareText: string) {
+  return apiRequest<VideoImportItem>('/api/imports/bilibili', {
     method: 'POST',
     body: JSON.stringify({ shareText }),
   });
+}
+
+export function uploadVideoImport(file: File, title = '') {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (title) formData.append('title', title);
+  return apiUpload<VideoImportItem>('/api/imports/upload', formData);
 }
 
 export function reanalyzeImport(importId: number) {
   return apiRequest<VideoImportItem>(`/api/imports/${importId}/analyze`, {
     method: 'POST',
   });
+}
+
+export function autoCropImport(importId: number) {
+  return apiRequest<{ cropped: boolean; message: string; importItem: VideoImportItem }>(
+    `/api/imports/${importId}/auto-crop`,
+    { method: 'POST' }
+  );
 }
 
 export function deleteImport(importId: number) {
@@ -37,12 +51,10 @@ export function getImportConfig() {
 }
 
 export function updateImportConfig(payload: {
-  cookiesText?: string;
   provider?: 'gemini' | 'openai';
   apiKey?: string;
   model?: string;
   baseUrl?: string;
-  asrModel?: 'small' | 'medium' | 'large-v3-turbo';
 }) {
   return apiRequest<ImportConfigStatus>('/api/imports/config', {
     method: 'PUT',

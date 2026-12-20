@@ -82,7 +82,7 @@
 | `PATCH /api/tasks/{task_id}` | 更新事项状态或内容 | `tasks` |
 | `DELETE /api/tasks/{task_id}` | 删除事项 | `tasks` |
 | `/api/exercises/*` | 自定义动作库、本地视频上传/流式播放、历史容量与 PR 查询（详见 [EXERCISE_AND_WORKOUT.md](./EXERCISE_AND_WORKOUT.md)） | `exercises` |
-| `/api/imports/*` | 抖音视频采集、本机 GPU 语音转写、纯文本 LLM 拆解、片段裁切与审核入库（详见 [AI_EXERCISE_IMPORT.md](./AI_EXERCISE_IMPORT.md)） | `imports` |
+| `/api/imports/*` | B站链接一键拉取、离线视频上传、本机 GPU 语音转写、纯文本 LLM 拆解、片段裁切与审核入库（详见 [AI_EXERCISE_IMPORT.md](./AI_EXERCISE_IMPORT.md)） | `imports` |
 | `/api/workouts/*` | 训练场次、动作条目与每组明细持久化 | `workouts` |
 
 FastAPI 启动后还提供自动生成的交互式接口文档：`http://localhost:3000/docs`。

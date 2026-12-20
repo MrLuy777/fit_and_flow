@@ -2,7 +2,7 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 from app.config import Settings
 
@@ -38,27 +38,25 @@ def extract_audio_wav(video_path: Path, wav_path: Path) -> None:
         raise ASRError("视频中未检测到有效音轨，无法提取语音时间轴")
 
 
-def _resolve_asr_model(settings: Settings) -> str:
-    if settings.ai_config_path.is_file():
-        try:
-            data = json.loads(settings.ai_config_path.read_text(encoding="utf-8"))
-            val = str(data.get("asrModel") or "").strip()
-            if val:
-                return val
-        except (OSError, json.JSONDecodeError):
-            pass
-    return settings.asr_model_name
-
-
-def transcribe_video_local(video_path: Path, settings: Settings) -> list[dict[str, Any]]:
+def transcribe_video_local(
+    video_path: Path,
+    settings: Settings,
+    on_progress: Optional[Callable[[str], None]] = None,
+) -> list[dict[str, Any]]:
     """Extract audio and transcribe timestamped segments using local faster-whisper."""
     if not video_path.is_file():
         raise ASRError("本地视频文件不存在")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         wav_path = Path(tmpdir) / "audio.wav"
+        if on_progress:
+            on_progress("正在使用 ffmpeg 从视频提取 16kHz 单声道音频...")
         extract_audio_wav(video_path, wav_path)
-        asr_model = _resolve_asr_model(settings)
+
+        if on_progress:
+            on_progress(
+                f"正在调用本机 GPU（faster-whisper {settings.asr_model_name}）识别中文讲解时间轴..."
+            )
 
         cmd = [
             settings.asr_python_bin,
@@ -66,7 +64,7 @@ def transcribe_video_local(video_path: Path, settings: Settings) -> list[dict[st
             "--audio",
             str(wav_path),
             "--model",
-            asr_model,
+            settings.asr_model_name,
             "--device",
             settings.asr_device,
             "--language",

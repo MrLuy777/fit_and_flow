@@ -5,14 +5,18 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Crop,
   Film,
+  HelpCircle,
   Link2,
+  ListChecks,
   Loader2,
   MessageSquareText,
   RefreshCw,
   Settings,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-vue-next';
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import AiImportConfigModal from '../components/AiImportConfigModal.vue';
@@ -20,11 +24,13 @@ import ExerciseDraftReviewCard from '../components/ExerciseDraftReviewCard.vue';
 import { formatDuration } from '../lib/fitness';
 import {
   approveAllDrafts,
-  createDouyinImport,
+  autoCropImport,
+  createBilibiliImport,
   deleteImport,
   getImportConfig,
   listImports,
   reanalyzeImport,
+  uploadVideoImport,
 } from '../modules/ai-import/api';
 import type {
   ExerciseDraftItem,
@@ -33,23 +39,27 @@ import type {
   VideoImportStatus,
 } from '../types/api';
 
-const shareText = ref('');
-const submitting = ref(false);
+const bilibiliInput = ref('');
+const submittingBilibili = ref(false);
+const customTitle = ref('');
+const uploading = ref(false);
 const loading = ref(true);
 const errorMessage = ref<string | null>(null);
+const showDownloadGuide = ref(false);
+const isDragging = ref(false);
 
 const imports = ref<VideoImportItem[]>([]);
 const configStatus = ref<ImportConfigStatus>({
-  hasCookies: false,
-  cookiesLineCount: 0,
   hasAiKey: false,
-  provider: 'openai',
+  provider: 'gemini',
   model: '',
   baseUrl: '',
-  asrModel: 'small',
 });
 const showConfigModal = ref(false);
 const expandedTranscripts = reactive<Record<number, boolean>>({});
+const expandedLogs = reactive<Record<number, boolean>>({});
+const croppingIds = reactive<Record<number, boolean>>({});
+const infoNotice = ref<string | null>(null);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -78,7 +88,7 @@ function syncPolling() {
       } catch {
         // silent poll retry
       }
-    }, 1500);
+    }, 1000);
   } else if (!hasActiveTasks() && pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -105,26 +115,56 @@ onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer);
 });
 
-async function handleSubmitDouyinLink() {
-  const text = shareText.value.trim();
+async function handleBilibiliSubmit() {
+  const text = bilibiliInput.value.trim();
   if (!text) return;
-
-  submitting.value = true;
+  submittingBilibili.value = true;
   errorMessage.value = null;
   try {
-    const created = await createDouyinImport(text);
+    const created = await createBilibiliImport(text);
     imports.value.unshift(created);
-    shareText.value = '';
+    bilibiliInput.value = '';
     syncPolling();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '提交抖音链接失败';
+    errorMessage.value = err instanceof Error ? err.message : '提交 B站链接失败';
   } finally {
-    submitting.value = false;
+    submittingBilibili.value = false;
   }
+}
+
+async function submitVideoFile(file: File) {
+  uploading.value = true;
+  errorMessage.value = null;
+  try {
+    const created = await uploadVideoImport(file, customTitle.value.trim());
+    imports.value.unshift(created);
+    customTitle.value = '';
+    syncPolling();
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : '上传视频失败';
+  } finally {
+    uploading.value = false;
+  }
+}
+
+async function handleFileSelect(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  await submitVideoFile(file);
+  input.value = '';
+}
+
+async function handleDrop(event: DragEvent) {
+  isDragging.value = false;
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  await submitVideoFile(file);
 }
 
 async function handleReanalyze(item: VideoImportItem) {
   errorMessage.value = null;
+  infoNotice.value = null;
   try {
     const updated = await reanalyzeImport(item.id);
     const idx = imports.value.findIndex((x) => x.id === item.id);
@@ -132,6 +172,22 @@ async function handleReanalyze(item: VideoImportItem) {
     syncPolling();
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '触发 AI 拆解失败';
+  }
+}
+
+async function handleAutoCrop(item: VideoImportItem) {
+  errorMessage.value = null;
+  infoNotice.value = null;
+  croppingIds[item.id] = true;
+  try {
+    const res = await autoCropImport(item.id);
+    const idx = imports.value.findIndex((x) => x.id === item.id);
+    if (idx >= 0) imports.value[idx] = res.importItem;
+    infoNotice.value = res.message;
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : '自动去黑边失败';
+  } finally {
+    croppingIds[item.id] = false;
   }
 }
 
@@ -169,7 +225,7 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
     case 'pending':
       return { text: '排队中', cls: 'bg-amber-50 text-amber-700' };
     case 'downloading':
-      return { text: '正在下载抖音视频...', cls: 'bg-amber-50 text-amber-700' };
+      return { text: '正在拉取 B站视频 (480p-720p H.264)...', cls: 'bg-amber-50 text-amber-700' };
     case 'transcribing':
       return { text: '本机 GPU 正在提取语音时间轴...', cls: 'bg-violet-50 text-violet-700' };
     case 'analyzing':
@@ -186,6 +242,53 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
       return { text: '获取失败', cls: 'bg-rose-50 text-rose-700' };
   }
 }
+
+type StepState = 'done' | 'active' | 'pending' | 'error';
+
+function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: StepState }> {
+  const hasVideo = Boolean(item.videoUrl);
+  const hasTranscript = item.transcript.length > 0;
+  const s = item.status;
+
+  const step1: StepState =
+    s === 'failed'
+      ? 'error'
+      : hasVideo
+        ? 'done'
+        : s === 'pending' || s === 'downloading'
+          ? 'active'
+          : 'pending';
+
+  const step2: StepState =
+    hasTranscript
+      ? 'done'
+      : s === 'transcribing'
+        ? 'active'
+        : s === 'analysis_failed' && !hasTranscript
+          ? 'error'
+          : 'pending';
+
+  const step3: StepState =
+    s === 'ready_for_review' || s === 'completed'
+      ? 'done'
+      : s === 'analyzing'
+        ? 'active'
+        : s === 'analysis_failed' || s === 'needs_ai_config'
+          ? hasTranscript
+            ? 'error'
+            : 'pending'
+          : 'pending';
+
+  const step4: StepState =
+    s === 'completed' ? 'done' : s === 'ready_for_review' ? 'active' : 'pending';
+
+  return [
+    { label: item.sourceType === 'bilibili_url' ? '1. 拉取视频' : '1. 上传视频', state: step1 },
+    { label: '2. GPU 语音转写', state: step2 },
+    { label: '3. LLM 拆解切片', state: step3 },
+    { label: '4. 人工审核', state: step4 },
+  ];
+}
 </script>
 
 <template>
@@ -195,7 +298,7 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
       <div>
         <h1 class="text-2xl font-bold tracking-tight text-slate-900">AI动作库导入</h1>
         <p class="text-sm text-slate-500 mt-1">
-          粘贴一个抖音视频链接，自动拉取视频、AI 拆解动作并切片，由你审核后决定是否入库。
+          支持 B站链接一键导入，也支持离线 MP4 视频上传（抖音等平台），本机 GPU 提取时间轴并由 AI 拆解审核入库。
         </p>
       </div>
 
@@ -205,7 +308,7 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
         class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition self-start"
       >
         <Settings class="w-4 h-4" :class="configStatus.hasAiKey ? 'text-emerald-600' : 'text-amber-500'" />
-        <span>AI 与 Cookie 设置</span>
+        <span>AI 模型设置</span>
       </button>
     </div>
 
@@ -216,35 +319,115 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
       {{ errorMessage }}
     </div>
 
-    <!-- Single Douyin Link Input -->
+    <div
+      v-if="infoNotice"
+      class="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm"
+    >
+      {{ infoNotice }}
+    </div>
+
+    <!-- Entry 1: Bilibili One-Click Import -->
     <form
-      @submit.prevent="handleSubmitDouyinLink"
+      @submit.prevent="handleBilibiliSubmit"
       class="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-3"
     >
-      <div class="flex items-center gap-2 text-sm font-semibold text-slate-900">
-        <Link2 class="w-4 h-4 text-emerald-600" />
-        <span>输入抖音视频链接</span>
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Link2 class="w-4 h-4 text-sky-600" />
+          <span>方式一：B站视频一键导入</span>
+        </div>
+        <span class="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 font-medium">
+          自动拉取 480p-720p H.264
+        </span>
       </div>
 
       <div class="flex flex-col sm:flex-row gap-2.5">
         <input
-          v-model="shareText"
+          v-model="bilibiliInput"
           type="text"
           required
-          placeholder="粘贴抖音分享链接或口令（例如 https://v.douyin.com/xxxxx/）"
+          placeholder="粘贴 B站视频链接或分享文案（如 https://www.bilibili.com/video/BV... 或 b23.tv/...）"
           class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50/70 border border-slate-200/80 text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500"
         />
 
         <button
           type="submit"
-          :disabled="submitting || !shareText.trim()"
+          :disabled="submittingBilibili || !bilibiliInput.trim()"
           class="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-45 transition shrink-0"
         >
           <Sparkles class="w-4 h-4" />
-          <span>{{ submitting ? '提交中...' : '解析并生成动作' }}</span>
+          <span>{{ submittingBilibili ? '提交中...' : 'B站一键解析' }}</span>
         </button>
       </div>
     </form>
+
+    <!-- Entry 2: Offline Local MP4 Upload (Douyin / Other Platforms) -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Upload class="w-4 h-4 text-emerald-600" />
+          <span>方式二：离线 MP4 视频导入（抖音 / 小红书 / 本地视频）</span>
+        </div>
+
+        <button
+          type="button"
+          @click="showDownloadGuide = !showDownloadGuide"
+          class="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800"
+        >
+          <HelpCircle class="w-3.5 h-3.5" />
+          <span>抖音视频怎么保存为离线 MP4？</span>
+        </button>
+      </div>
+
+      <!-- Quick Douyin Offline MP4 Tips -->
+      <div
+        v-if="showDownloadGuide"
+        class="rounded-xl bg-emerald-50/70 border border-emerald-200/70 p-3.5 text-xs text-slate-700 space-y-1.5 leading-relaxed"
+      >
+        <div class="font-semibold text-emerald-900">抖音视频保存为本地 MP4 的推荐方式：</div>
+        <p>
+          <strong>1. 手机抖音 App「保存本地」：</strong>打开视频右下角「分享」→ 点击「保存本地」，再通过手机浏览器访问本页（或微信传到电脑）上传，直接得到完整带声音的 <code class="px-1 py-0.5 rounded bg-white">.mp4</code>。
+        </p>
+        <p>
+          <strong>2. 禁下载视频用系统录屏：</strong>电脑播放时按 <code class="px-1 py-0.5 rounded bg-white">Win + Alt + R</code>（或 OBS 录窗口+桌面音频）录制一遍，生成的 <code class="px-1 py-0.5 rounded bg-white">.mp4</code> 直接拖进来一样能精确提取语音并切片。详细说明见 <code class="px-1 py-0.5 rounded bg-white">docs/guides/06-ai-import.md</code>。
+        </p>
+      </div>
+
+      <input
+        v-model="customTitle"
+        type="text"
+        placeholder="可选：填写视频主题标题（如 练背黄金5动作，留空则默认使用文件名）"
+        class="w-full px-3.5 py-2 rounded-xl bg-slate-50/70 border border-slate-200/80 text-xs sm:text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500"
+      />
+
+      <label
+        @dragover.prevent="isDragging = true"
+        @dragleave.prevent="isDragging = false"
+        @drop.prevent="handleDrop"
+        class="flex flex-col items-center justify-center gap-2 py-7 px-4 rounded-2xl border-2 border-dashed cursor-pointer transition text-center"
+        :class="
+          isDragging
+            ? 'border-emerald-500 bg-emerald-50/60'
+            : 'border-slate-300 bg-slate-50/60 hover:bg-slate-100/70 hover:border-emerald-400'
+        "
+      >
+        <Loader2 v-if="uploading" class="w-6 h-6 text-emerald-600 animate-spin" />
+        <Upload v-else class="w-6 h-6 text-emerald-600" />
+        <div class="text-sm font-medium text-slate-700">
+          {{ uploading ? '正在上传视频并启动解析...' : '点击选择或拖拽离线视频文件到此处' }}
+        </div>
+        <div class="text-xs text-slate-400">
+          支持 .mp4 / .mov / .webm / .m4v（最大 200MB）
+        </div>
+        <input
+          type="file"
+          accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v"
+          class="hidden"
+          :disabled="uploading"
+          @change="handleFileSelect"
+        />
+      </label>
+    </div>
 
     <!-- Task & Review List -->
     <div v-if="loading" class="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-sm text-slate-400">
@@ -257,7 +440,7 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
     >
       <Film class="w-7 h-7 text-slate-300 mx-auto" />
       <p class="text-sm font-medium text-slate-600">还没有解析任务</p>
-      <p class="text-xs text-slate-400">在上方输入一个抖音视频链接，系统将自动拆解出一系列待审核动作。</p>
+      <p class="text-xs text-slate-400">粘贴一条 B站视频链接，或上传离线 MP4 视频开始拆解。</p>
     </div>
 
     <div v-else class="space-y-5">
@@ -280,19 +463,34 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
                 {{ statusBadge(item.status).text }}
               </span>
 
+              <span class="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">
+                {{ item.sourceType === 'bilibili_url' ? 'B站链接' : '离线视频' }}
+              </span>
+
               <h3 class="font-semibold text-sm sm:text-base text-slate-900 truncate">
-                {{ item.title || item.sourceUrl }}
+                {{ item.title || item.sourceUrl || `导入视频 #${item.id}` }}
               </h3>
             </div>
 
             <div class="flex flex-wrap items-center gap-3 text-xs text-slate-400">
-              <span v-if="item.author">作者：{{ item.author }}</span>
+              <span v-if="item.author">UP主：{{ item.author }}</span>
               <span v-if="item.durationSec !== null">时长：{{ formatDuration(item.durationSec) }}</span>
-              <span class="truncate max-w-md">{{ item.sourceUrl }}</span>
+              <span v-if="item.width && item.height">分辨率：{{ item.width }}×{{ item.height }}</span>
+              <span v-if="item.sourceUrl" class="truncate max-w-md">{{ item.sourceUrl }}</span>
             </div>
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              v-if="item.videoUrl && !isProcessingStatus(item.status)"
+              type="button"
+              :disabled="croppingIds[item.id]"
+              @click="handleAutoCrop(item)"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Crop class="w-3.5 h-3.5" />
+              <span>{{ croppingIds[item.id] ? '去黑边中...' : '自动去黑边' }}</span>
+            </button>
             <button
               v-if="item.videoUrl && !isProcessingStatus(item.status)"
               type="button"
@@ -310,6 +508,74 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
             >
               <Trash2 class="w-4 h-4" />
             </button>
+          </div>
+        </div>
+
+        <!-- 4-Step Pipeline Stepper + Live Status -->
+        <div class="rounded-xl bg-slate-50/70 border border-slate-200/70 p-3 space-y-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div
+              v-for="step in getPipelineSteps(item)"
+              :key="step.label"
+              class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border"
+              :class="
+                step.state === 'done'
+                  ? 'bg-emerald-50 border-emerald-200/80 text-emerald-700'
+                  : step.state === 'active'
+                    ? 'bg-sky-50 border-sky-200 text-sky-700'
+                    : step.state === 'error'
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-white border-slate-200/70 text-slate-400'
+              "
+            >
+              <Loader2 v-if="step.state === 'active'" class="w-3.5 h-3.5 animate-spin shrink-0" />
+              <CheckCircle2 v-else-if="step.state === 'done'" class="w-3.5 h-3.5 shrink-0" />
+              <AlertCircle v-else-if="step.state === 'error'" class="w-3.5 h-3.5 shrink-0" />
+              <span
+                v-else
+                class="w-3.5 h-3.5 rounded-full border border-slate-300 shrink-0"
+              ></span>
+              <span class="truncate">{{ step.label }}</span>
+            </div>
+          </div>
+
+          <div
+            v-if="item.progressMessage"
+            class="flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div class="flex items-center gap-1.5 text-slate-700 font-medium">
+              <Loader2
+                v-if="isProcessingStatus(item.status)"
+                class="w-3.5 h-3.5 text-sky-600 animate-spin shrink-0"
+              />
+              <span>{{ item.progressMessage }}</span>
+            </div>
+
+            <button
+              v-if="item.progressLogs.length > 0"
+              type="button"
+              @click="expandedLogs[item.id] = !expandedLogs[item.id]"
+              class="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-800"
+            >
+              <ListChecks class="w-3.5 h-3.5" />
+              <span>
+                {{
+                  expandedLogs[item.id] || isProcessingStatus(item.status)
+                    ? '收起明细'
+                    : `处理明细 (${item.progressLogs.length})`
+                }}
+              </span>
+            </button>
+          </div>
+
+          <div
+            v-if="item.progressLogs.length > 0 && (expandedLogs[item.id] || isProcessingStatus(item.status))"
+            class="pt-2 border-t border-slate-200/70 max-h-36 overflow-y-auto space-y-1 text-[11px] text-slate-600"
+          >
+            <div v-for="(log, idx) in item.progressLogs" :key="idx" class="flex gap-2">
+              <span class="font-mono text-slate-400 shrink-0">[{{ log.time }}]</span>
+              <span>{{ log.message }}</span>
+            </div>
           </div>
         </div>
 
@@ -366,14 +632,18 @@ function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
         </div>
 
         <!-- Original Video Preview (shown if no drafts yet) -->
-        <div v-if="item.videoUrl && item.drafts.length === 0" class="rounded-xl overflow-hidden bg-slate-950">
+        <div
+          v-if="item.videoUrl && item.drafts.length === 0"
+          class="flex justify-center rounded-xl bg-slate-100/80 p-2"
+        >
           <video
+            :key="item.videoUrl + item.updatedAt"
             :src="item.videoUrl"
             :poster="item.thumbnailUrl ?? undefined"
             controls
             playsinline
             preload="metadata"
-            class="w-full max-h-72 mx-auto"
+            class="w-auto max-w-full max-h-80 rounded-lg bg-black shadow-xs"
           ></video>
         </div>
 

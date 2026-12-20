@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { Bot, KeyRound, X } from 'lucide-vue-next';
+import { Bot, X } from 'lucide-vue-next';
 import { ref, watch } from 'vue';
 import { updateImportConfig } from '../modules/ai-import/api';
-import type { AsrModelOption, ImportConfigStatus } from '../types/api';
+import type { ImportConfigStatus } from '../types/api';
 
 const props = defineProps<{
   open: boolean;
@@ -14,12 +14,10 @@ const emit = defineEmits<{
   (e: 'updated', status: ImportConfigStatus): void;
 }>();
 
-const provider = ref<'gemini' | 'openai'>('openai');
+const provider = ref<'gemini' | 'openai'>('gemini');
 const apiKey = ref('');
 const model = ref('');
 const baseUrl = ref('');
-const asrModel = ref<AsrModelOption>('small');
-const cookiesText = ref('');
 const saving = ref(false);
 const errorMessage = ref<string | null>(null);
 
@@ -30,9 +28,7 @@ watch(
     provider.value = props.config.provider;
     model.value = props.config.model;
     baseUrl.value = props.config.baseUrl;
-    asrModel.value = props.config.asrModel;
     apiKey.value = '';
-    cookiesText.value = '';
     errorMessage.value = null;
   }
 );
@@ -45,39 +41,20 @@ async function handleSave() {
       provider: 'gemini' | 'openai';
       model: string;
       baseUrl: string;
-      asrModel: AsrModelOption;
       apiKey?: string;
-      cookiesText?: string;
     } = {
       provider: provider.value,
       model: model.value.trim(),
       baseUrl: baseUrl.value.trim(),
-      asrModel: asrModel.value,
     };
     if (apiKey.value.trim()) {
       payload.apiKey = apiKey.value.trim();
-    }
-    if (cookiesText.value.trim()) {
-      payload.cookiesText = cookiesText.value.trim();
     }
     const next = await updateImportConfig(payload);
     emit('updated', next);
     emit('close');
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '保存设置失败';
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function handleClearCookies() {
-  saving.value = true;
-  errorMessage.value = null;
-  try {
-    const next = await updateImportConfig({ cookiesText: '' });
-    emit('updated', next);
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '清空 Cookie 失败';
   } finally {
     saving.value = false;
   }
@@ -104,12 +81,12 @@ async function handleClearAiKey() {
   >
     <form
       @submit.prevent="handleSave"
-      class="bg-white w-full sm:max-w-xl max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-5 space-y-5 shadow-xl"
+      class="bg-white w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-5 space-y-5 shadow-xl"
     >
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2 font-semibold text-slate-900">
           <Bot class="w-4 h-4 text-emerald-600" />
-          <span>AI 模型与抖音 Cookie 设置</span>
+          <span>AI 模型设置</span>
         </div>
         <button
           type="button"
@@ -127,16 +104,15 @@ async function handleClearAiKey() {
         {{ errorMessage }}
       </div>
 
-      <!-- AI Section -->
-      <div class="space-y-3 border-b border-slate-100 pb-4">
-        <div class="flex items-center justify-between">
+      <div class="space-y-3.5">
+        <div class="flex items-center justify-between gap-2">
           <div>
-            <span class="text-xs font-semibold text-slate-700">1. 纯文本动作解析模型（LLM）</span>
+            <span class="text-xs font-semibold text-slate-700">纯文本动作解析接口</span>
             <p class="text-[11px] text-slate-400 mt-0.5">
-              音频转写由本机 GPU（faster-whisper）完成，仅发送纯文字时间轴给 LLM，不上传视频。
+              本机 GPU 默认使用最佳精度模型提取时间轴，仅发送纯文字时间轴给 LLM。
             </p>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 shrink-0">
             <span
               class="text-[11px] px-2 py-0.5 rounded-full font-medium"
               :class="
@@ -166,8 +142,8 @@ async function handleClearAiKey() {
               v-model="provider"
               class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
             >
-              <option value="openai">OpenAI 兼容纯文本（DeepSeek / 通义千问 / Ollama / GPT）</option>
-              <option value="gemini">Google Gemini（纯文本模式）</option>
+              <option value="gemini">Google Gemini（纯文本）</option>
+              <option value="openai">OpenAI 兼容接口（DeepSeek / 通义千问 / Ollama / GPT）</option>
             </select>
           </div>
           <div>
@@ -183,7 +159,7 @@ async function handleClearAiKey() {
 
         <div>
           <label class="block text-xs text-slate-500 mb-1">
-            API Key（仅保存在本机 data/，留空则保持当前设置）
+            API Key（仅保存在本机 data/，留空则保持当前设置；本机 Ollama 可留空）
           </label>
           <input
             v-model="apiKey"
@@ -195,19 +171,7 @@ async function handleClearAiKey() {
         </div>
 
         <div>
-          <label class="block text-xs text-slate-500 mb-1">本机 GPU 语音转写模型（faster-whisper）</label>
-          <select
-            v-model="asrModel"
-            class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
-          >
-            <option value="small">small（本机已缓存，极快，推荐默认）</option>
-            <option value="medium">medium（中文更准，首次使用需自动下载）</option>
-            <option value="large-v3-turbo">large-v3-turbo（高精度 + 速度均衡，8GB 显存可跑）</option>
-          </select>
-        </div>
-
-        <div>
-          <label class="block text-xs text-slate-500 mb-1">自定义 Base URL（可选，中转或本地模型）</label>
+          <label class="block text-xs text-slate-500 mb-1">自定义 Base URL（可选，中转或本机 Ollama）</label>
           <input
             v-model="baseUrl"
             type="text"
@@ -219,44 +183,6 @@ async function handleClearAiKey() {
             class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
           />
         </div>
-      </div>
-
-      <!-- Cookies Section -->
-      <div class="space-y-2.5">
-        <div class="flex items-center justify-between">
-          <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-            <KeyRound class="w-3.5 h-3.5 text-slate-500" />
-            <span>2. 抖音 Cookie（可选，遇登录校验时使用）</span>
-          </span>
-          <div class="flex items-center gap-2">
-            <span
-              class="text-[11px] px-2 py-0.5 rounded-full font-medium"
-              :class="
-                config.hasCookies
-                  ? 'bg-emerald-50 text-emerald-700'
-                  : 'bg-slate-100 text-slate-500'
-              "
-            >
-              {{ config.hasCookies ? `${config.cookiesLineCount} 条` : '未配置' }}
-            </span>
-            <button
-              v-if="config.hasCookies"
-              type="button"
-              :disabled="saving"
-              @click="handleClearCookies"
-              class="text-[11px] text-rose-600 hover:underline"
-            >
-              清空 Cookie
-            </button>
-          </div>
-        </div>
-
-        <textarea
-          v-model="cookiesText"
-          rows="4"
-          placeholder="粘贴 Netscape 格式 cookies.txt 内容（留空则保持当前设置）"
-          class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
-        ></textarea>
       </div>
 
       <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">

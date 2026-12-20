@@ -5,7 +5,6 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.modules.imports.extractors import extract_douyin_url
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -212,18 +211,7 @@ def test_workout_history_pr_linkage_and_archive_protection(tmp_path: Path):
         assert saved_sess["entries"][0]["exercise"]["isArchived"] is True
 
 
-def test_douyin_url_extractor_and_ai_review_pipeline(tmp_path: Path, monkeypatch):
-    # 1. URL extraction from messy Douyin share text & browser modal_id URLs
-    extracted = extract_douyin_url(
-        "4.82 复制打开抖音，看看【练背干货】 https://v.douyin.com/abcDEF123/ 点击查看！"
-    )
-    assert extracted == "https://v.douyin.com/abcDEF123/"
-    modal_extracted = extract_douyin_url(
-        "https://www.douyin.com/user/self?from_tab_name=main&modal_id=7715330252884619387&showSubTab=video&showTab=favorite_collection"
-    )
-    assert modal_extracted == "https://www.douyin.com/video/7715330252884619387"
-    assert extract_douyin_url("没有链接的纯文本") is None
-
+def test_local_video_upload_ai_review_pipeline(tmp_path: Path, monkeypatch):
     # Generate a real 2-second synthetic mp4 via ffmpeg
     sample_mp4 = tmp_path / "sample.mp4"
     subprocess.run(
@@ -256,13 +244,8 @@ def test_douyin_url_extractor_and_ai_review_pipeline(tmp_path: Path, monkeypatch
             },
         )
 
-        # 2. Invalid Douyin text returns 400
-        bad_res = client.post("/api/imports/douyin", json={"shareText": "纯文字无链接"})
-        assert bad_res.status_code == 400
-
-        # 3. Config lifecycle (AI Key + Cookies)
+        # 1. Config lifecycle (pure-text LLM)
         cfg0 = client.get("/api/imports/config").json()["data"]
-        assert cfg0["hasCookies"] is False
         assert cfg0["hasAiKey"] is False
 
         cfg1 = client.put(
@@ -271,63 +254,20 @@ def test_douyin_url_extractor_and_ai_review_pipeline(tmp_path: Path, monkeypatch
                 "provider": "gemini",
                 "apiKey": "fake-key-for-test",
                 "model": "gemini-2.5-flash",
-                "asrModel": "large-v3-turbo",
-                "cookiesText": "# Netscape\n.douyin.com\tTRUE\t/\tTRUE\t0\tttwid\t123",
             },
         ).json()["data"]
-        assert cfg1["hasCookies"] is True
         assert cfg1["hasAiKey"] is True
-        assert cfg1["asrModel"] == "large-v3-turbo"
 
-        import http.cookiejar
-
-        cfg_raw = client.put(
-            "/api/imports/config",
-            json={"cookiesText": "Cookie: ttwid=abc123; sessionid=xyz456"},
-        ).json()["data"]
-        assert cfg_raw["hasCookies"] is True
-        assert cfg_raw["cookiesLineCount"] == 2
-        cj = http.cookiejar.MozillaCookieJar(str(tmp_path / "douyin_cookies.txt"))
-        cj.load()
-        assert len(cj) == 2
-
-        # 4. Mock Douyin yt-dlp download + local ASR + pure-text LLM analyzer
-        import shutil
-        from app.modules.imports.service import run_ai_analysis_for_import
-        from app.db import get_connection
-
-        def fake_fetch(import_id: int, settings: Settings):
-            settings.imports_dir.mkdir(parents=True, exist_ok=True)
-            dest = settings.imports_dir / f"imp_{import_id}.mp4"
-            shutil.copy2(sample_mp4, dest)
-            conn = get_connection(settings.db_path)
-            try:
-                with conn:
-                    conn.execute(
-                        """
-                        UPDATE video_imports
-                        SET title = '练背两个黄金动作',
-                            author = '健身博主',
-                            video_path = ?,
-                            video_mime = 'video/mp4',
-                            duration_sec = 2.0,
-                            width = 160,
-                            height = 120
-                        WHERE id = ?
-                        """,
-                        (dest.name, import_id),
-                    )
-                run_ai_analysis_for_import(conn, import_id, settings)
-            finally:
-                conn.close()
-
-        def fake_transcribe(video_path, settings):
+        # 2. Mock local ASR + pure-text LLM analyzer
+        def fake_transcribe(video_path, settings, on_progress=None):
+            if on_progress:
+                on_progress("mock 转写完成")
             return [
                 {"start": 0.0, "end": 1.0, "text": "第一个动作高位下拉，注意沉肩启动。"},
                 {"start": 1.0, "end": 2.0, "text": "第二个动作俯身杠铃划船，保持核心收紧。"},
             ]
 
-        def fake_analyze(transcript_segments, title, duration_sec, settings):
+        def fake_analyze(transcript_segments, title, duration_sec, settings, metadata=None):
             assert len(transcript_segments) == 2
             return [
                 {
@@ -356,20 +296,27 @@ def test_douyin_url_extractor_and_ai_review_pipeline(tmp_path: Path, monkeypatch
                 },
             ]
 
-        monkeypatch.setattr("app.modules.imports.router.fetch_douyin_video_task", fake_fetch)
         monkeypatch.setattr("app.modules.imports.service.transcribe_video_local", fake_transcribe)
         monkeypatch.setattr("app.modules.imports.service.analyze_transcript_to_drafts", fake_analyze)
 
-        dy_res = client.post(
-            "/api/imports/douyin",
-            json={"shareText": "4.82 复制打开抖音 https://v.douyin.com/xyz999/"},
+        # 3. Upload local video (triggers ffprobe + thumbnail + background ASR + LLM + ffmpeg slicing)
+        up_res = client.post(
+            "/api/imports/upload",
+            files={"file": ("back_workout.mp4", sample_mp4.read_bytes(), "video/mp4")},
+            data={"title": "练背两个黄金动作"},
         )
-        assert dy_res.status_code == 201
-        import_id = dy_res.json()["data"]["id"]
+        assert up_res.status_code == 201
+        import_id = up_res.json()["data"]["id"]
 
-        # Verify local transcript saved + 2 drafts generated with sliced clips and duplicate match
+        # Verify local transcript, progress logs, + 2 drafts generated with sliced clips and duplicate match
         detail = client.get(f"/api/imports/{import_id}").json()["data"]
         assert detail["status"] == "ready_for_review"
+        assert detail["progressMessage"] != ""
+        assert len(detail["progressLogs"]) >= 4
+        assert detail["title"] == "练背两个黄金动作"
+        assert detail["width"] == 160
+        assert detail["height"] == 120
+        assert detail["thumbnailUrl"] is not None
         assert len(detail["transcript"]) == 2
         assert detail["transcript"][0]["text"] == "第一个动作高位下拉，注意沉肩启动。"
         assert len(detail["drafts"]) == 2
@@ -381,20 +328,20 @@ def test_douyin_url_extractor_and_ai_review_pipeline(tmp_path: Path, monkeypatch
         assert d2["matchedExerciseId"] is None
         assert client.get(d2["clipUrl"], headers={"Range": "bytes=0-15"}).status_code == 206
 
-        # 5. Human review: reject d1 (duplicate), edit & approve d2
+        # 4. Human review: reject d1 (duplicate), edit & approve d2
         rej = client.post(f"/api/imports/drafts/{d1['id']}/reject").json()["data"]
         assert rej["reviewStatus"] == "rejected"
 
         edited = client.patch(
             f"/api/imports/drafts/{d2['id']}",
-            json={"name": "俯身划船（抖音版）", "startSec": 0.5, "endSec": 1.5},
+            json={"name": "俯身划船（本地视频版）", "startSec": 0.5, "endSec": 1.5},
         ).json()["data"]
-        assert edited["name"] == "俯身划船（抖音版）"
+        assert edited["name"] == "俯身划船（本地视频版）"
 
         app_res = client.post(f"/api/imports/drafts/{d2['id']}/approve")
         assert app_res.status_code == 201
         approved_ex = app_res.json()["data"]["exercise"]
-        assert approved_ex["name"] == "俯身划船（抖音版）"
+        assert approved_ex["name"] == "俯身划船（本地视频版）"
         assert approved_ex["hasVideo"] is True
 
         # Parent import is now completed; exercise library has 2 items (1 pre-seeded + 1 approved)
@@ -463,4 +410,196 @@ def test_pure_text_llm_payload_contains_only_timeline_text(tmp_path: Path, monke
     user_content = sent_payloads[0]["json"]["messages"][1]["content"]
     assert isinstance(user_content, str)
     assert "[1.0s - 8.5s] 哑铃侧平举注意沉肩不要耸肩" in user_content
+    from app.modules.imports.analyzer import SYSTEM_PROMPT
+
+    assert "热身" in SYSTEM_PROMPT
+    assert "泡沫轴" in SYSTEM_PROMPT
+
+
+def test_bilibili_url_extractor_proxy_fallback_and_endpoint(tmp_path: Path, monkeypatch):
+    import json
+    import shutil
+    from types import SimpleNamespace
+
+    from app.modules.imports.bilibili import (
+        BILIBILI_FORMAT_SELECTOR,
+        download_bilibili_video,
+        extract_bilibili_url,
+        format_yt_dlp_progress_line,
+    )
+
+    assert (
+        format_yt_dlp_progress_line("PROG| 42.3%|  28.4MiB|  67.1MiB|  4.1MiB/s|00:09")
+        == "正在拉取 B站视频：42.3% · 28.4MiB / 67.1MiB · 4.1MiB/s（预计剩余 00:09）"
+    )
+    assert format_yt_dlp_progress_line("[Merger] Merging formats into \"x.mp4\"") == "音视频流下载完成，正在封装为 MP4..."
+
+    # Verify whisper_worker enforces local_files_only=True (manual download only)
+    from pathlib import Path as _P
+    worker_src = _P("app/modules/imports/whisper_worker.py").read_text(encoding="utf-8")
+    assert "local_files_only=True" in worker_src
+    assert "local_files_only=False" not in worker_src
+
+    assert (
+        extract_bilibili_url("【练背必看】https://www.bilibili.com/video/BV1xx411c7mD/?p=2&spm_id_from=333")
+        == "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
+    )
+    assert extract_bilibili_url("看看这个 https://b23.tv/AbCdEfG 很实用") == "https://b23.tv/AbCdEfG"
+    assert extract_bilibili_url("没有 B 站链接") is None
+
+    # Verify fixed 480p-720p H.264 format selector
+    assert "height<=720" in BILIBILI_FORMAT_SELECTOR
+    assert "vcodec^=avc" in BILIBILI_FORMAT_SELECTOR
+
+    # Verify proxy -> direct (--proxy "") fallback behavior in download_bilibili_video
+    sample_mp4 = tmp_path / "sample_bili.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=160x120:d=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(sample_mp4),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    calls: list[dict] = []
+
+    def fake_run_yt_dlp(cmd: list[str], env: dict[str, str], on_live_progress=None):
+        calls.append({"cmd": cmd, "has_proxy_flag": "--proxy" in cmd, "env_http": env.get("HTTP_PROXY")})
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=1, stderr="ERROR: Proxy 412", stdout="")
+
+        # Second attempt (direct without proxy) succeeds and writes video + info.json
+        imports_dir = tmp_path / "bili_dl"
+        shutil.copy2(sample_mp4, imports_dir / "imp_99.mp4")
+        (imports_dir / "imp_99.info.json").write_text(
+            json.dumps(
+                {
+                    "title": "B站背部训练教学",
+                    "uploader": "科学健身UP",
+                    "description": "高位下拉+划船",
+                    "webpage_url": "https://www.bilibili.com/video/BV1xx411c7mD",
+                    "chapters": [{"start_time": 0, "end_time": 1, "title": "高位下拉"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:18080")
+    monkeypatch.setattr("app.modules.imports.bilibili._run_yt_dlp", fake_run_yt_dlp)
+
+    dl = download_bilibili_video(
+        "https://www.bilibili.com/video/BV1xx411c7mD",
+        tmp_path / "bili_dl",
+        99,
+    )
+    assert len(calls) == 2
+    assert calls[0]["has_proxy_flag"] is False
+    assert calls[0]["env_http"] == "http://127.0.0.1:18080"
+    assert calls[1]["has_proxy_flag"] is True
+    assert calls[1]["env_http"] is None
+    assert dl["title"] == "B站背部训练教学"
+    assert dl["chapters"][0]["title"] == "高位下拉"
+
+    # Verify POST /api/imports/bilibili validation and background task dispatch
+    with _make_client(tmp_path) as client:
+        assert client.post("/api/imports/bilibili", json={"shareText": "无效链接"}).status_code == 400
+
+        dispatched: list[int] = []
+        monkeypatch.setattr(
+            "app.modules.imports.router.fetch_bilibili_video_task",
+            lambda import_id, settings: dispatched.append(import_id),
+        )
+        res = client.post(
+            "/api/imports/bilibili",
+            json={"shareText": "推荐看 https://www.bilibili.com/video/BV1xx411c7mD/?p=2"},
+        )
+        assert res.status_code == 201
+        data = res.json()["data"]
+        assert data["sourceType"] == "bilibili_url"
+        assert data["sourceUrl"] == "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
+        assert dispatched == [data["id"]]
+
+
+def test_auto_crop_pillarboxed_video_on_import_and_exercise(tmp_path: Path, monkeypatch):
+    # Generate a 320x240 video with a 140x240 bright portrait center and black sidebars
+    pillarbox_mp4 = tmp_path / "pillarbox.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=white:s=140x240:d=1,pad=320:240:90:0:black",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(pillarbox_mp4),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    with _make_client(tmp_path) as client:
+        monkeypatch.setattr(
+            "app.modules.imports.service.transcribe_video_local",
+            lambda vp, settings, on_progress=None: [{"start": 0.0, "end": 1.0, "text": "测试"}],
+        )
+        monkeypatch.setattr(
+            "app.modules.imports.service.analyze_transcript_to_drafts",
+            lambda *args, **kwargs: [
+                {
+                    "sortOrder": 1,
+                    "name": "测试动作",
+                    "muscleGroup": "core",
+                    "equipment": "自重",
+                    "metricType": "duration",
+                    "cues": [],
+                    "commonMistakes": [],
+                    "notes": "",
+                    "startSec": 0.0,
+                    "endSec": 1.0,
+                }
+            ],
+        )
+        client.put("/api/imports/config", json={"provider": "gemini", "apiKey": "k"})
+
+        up = client.post(
+            "/api/imports/upload",
+            files={"file": ("pillar.mp4", pillarbox_mp4.read_bytes(), "video/mp4")},
+        ).json()["data"]
+        assert up["width"] == 320
+        assert up["height"] == 240
+
+        crop_res = client.post(f"/api/imports/{up['id']}/auto-crop")
+        assert crop_res.status_code == 200
+        crop_data = crop_res.json()["data"]
+        assert crop_data["cropped"] is True
+        assert crop_data["importItem"]["width"] < 200
+        assert crop_data["importItem"]["height"] == 240
+
+        # Also verify exercise auto-crop endpoint
+        ex = client.post(
+            "/api/exercises",
+            json={"name": "侧卧支撑", "muscleGroup": "core", "equipment": "自重", "metricType": "duration"},
+        ).json()["data"]
+        client.post(
+            f"/api/exercises/{ex['id']}/video",
+            files={"file": ("pillar.mp4", pillarbox_mp4.read_bytes(), "video/mp4")},
+        )
+        ex_crop = client.post(f"/api/exercises/{ex['id']}/auto-crop")
+        assert ex_crop.status_code == 200
+        assert ex_crop.json()["data"]["cropped"] is True
 

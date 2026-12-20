@@ -78,14 +78,14 @@ Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -D
 | `HOST` | `0.0.0.0` | 监听网卡地址 |
 | `DATA_DIR` | `<repoRoot>/data` | 数据根目录 |
 | `DB_PATH` | `<DATA_DIR>/fit-and-flow.db` | SQLite 数据库文件路径 |
-| `DOUYIN_COOKIES_FILE` | `<DATA_DIR>/douyin_cookies.txt` | 抖音 Cookie 文件路径 |
 | `AI_PROVIDER` | `openai` | 纯文本 LLM 提供方（`openai` / `gemini`） |
-| `OPENAI_API_KEY` / `GEMINI_API_KEY` | 无 | 也可直接在前端「AI 与 Cookie 设置」弹窗保存 |
+| `OPENAI_API_KEY` / `GEMINI_API_KEY` | 无 | 也可直接在前端「AI 模型设置」弹窗保存 |
 | `OPENAI_BASE_URL` / `AI_MODEL` | 无 | 自定义 API 地址与模型名 |
-| `ASR_MODEL` | `small` | 本地 `faster-whisper` 模型（`small` / `medium` / `large-v3-turbo`） |
+| `ASR_MODEL` | `large-v3-turbo` | 本地 `faster-whisper` 模型（仅支持本地离线加载，需预先手动下载到 `~/.cache/huggingface/hub`） |
 | `ASR_DEVICE` | `cuda` | 语音识别设备（`cuda` 或 `cpu`） |
+| `HF_HOME` | `~/.cache/huggingface` | HuggingFace 本地模型缓存根目录（`whisper_worker.py` 默认从中读取已下载的模型） |
 
-> 提示：与 AI 导入相关的模型 Key、抖音 Cookie 均可在网页端可视化配置并持久化到 `data/` 目录，无需每次手动写环境变量。
+> 提示：与 AI 导入相关的模型配置均可在网页端可视化配置并持久化到 `data/` 目录，无需每次手动写环境变量。
 
 ---
 
@@ -95,7 +95,7 @@ Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -D
 
 - `data/fit-and-flow.db`（启用 WAL 模式，可能伴随 `.db-wal` / `.db-shm`）
 - `data/uploads/videos/`：动作库中各个动作关联的视频文件
-- `data/uploads/imports/`：AI 导入拉取的原视频、缩略图与切片文件
-- `data/ai_import_config.json` 与 `data/douyin_cookies.txt`：本地 AI 模型与抖音 Cookie 配置
+- `data/uploads/imports/`：AI 导入上传的原视频、缩略图与切片文件
+- `data/ai_import_config.json`：本地 AI 模型配置
 
 停掉服务后直接备份或拷贝整个 `data/` 目录即可完整迁移到新机器。

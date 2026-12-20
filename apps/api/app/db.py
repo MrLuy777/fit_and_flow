@@ -145,6 +145,19 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE video_imports ADD COLUMN transcript_json TEXT NOT NULL DEFAULT '[]';
         """,
     ),
+    (
+        "006_add_import_metadata",
+        """
+        ALTER TABLE video_imports ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+        """,
+    ),
+    (
+        "007_add_import_progress",
+        """
+        ALTER TABLE video_imports ADD COLUMN progress_message TEXT NOT NULL DEFAULT '';
+        ALTER TABLE video_imports ADD COLUMN progress_logs_json TEXT NOT NULL DEFAULT '[]';
+        """,
+    ),
 ]
 
 

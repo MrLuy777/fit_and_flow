@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from app.db import get_connection
 from app.modules.exercises.service import row_to_exercise
 from app.schemas.common import ok_response
-from app.utils.media import safe_remove_file, stream_media_file
+from app.utils.media import crop_video_black_bars, safe_remove_file, stream_media_file
 
 MuscleGroup = Literal[
     "chest",
@@ -371,6 +371,68 @@ def delete_exercise_video(
 
     safe_remove_file(request.app.state.settings.videos_dir, old_video_path)
     return ok_response(row_to_exercise(db, updated, include_history=True))
+
+
+@router.post("/{exercise_id}/auto-crop")
+def auto_crop_exercise_video(
+    exercise_id: int,
+    request: Request,
+    db: sqlite3.Connection = Depends(_get_db),
+):
+    existing = db.execute(
+        "SELECT * FROM exercises WHERE id = ? AND user_id = 1",
+        (exercise_id,),
+    ).fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="动作不存在")
+    if not existing["video_path"]:
+        raise HTTPException(status_code=400, detail="该动作尚未上传视频")
+
+    videos_dir = request.app.state.settings.videos_dir
+    source_video = (videos_dir / existing["video_path"]).resolve()
+    if not source_video.is_file():
+        raise HTTPException(status_code=404, detail="视频文件不存在")
+
+    new_filename = f"ex_{exercise_id}_{uuid4().hex[:12]}.mp4"
+    dest_video = videos_dir / new_filename
+    try:
+        cropped, rect = crop_video_black_bars(source_video, dest_video)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not cropped:
+        return ok_response(
+            {
+                "cropped": False,
+                "message": "未检测到明显的纯黑边框，保持原视频不变",
+                "exercise": row_to_exercise(db, existing, include_history=True),
+            }
+        )
+
+    old_video_path = existing["video_path"]
+    with db:
+        db.execute(
+            """
+            UPDATE exercises
+            SET video_path = ?, video_mime = 'video/mp4', updated_at = datetime('now')
+            WHERE id = ? AND user_id = 1
+            """,
+            (new_filename, exercise_id),
+        )
+        updated = db.execute(
+            "SELECT * FROM exercises WHERE id = ?", (exercise_id,)
+        ).fetchone()
+
+    if old_video_path and old_video_path != new_filename:
+        safe_remove_file(videos_dir, old_video_path)
+
+    return ok_response(
+        {
+            "cropped": True,
+            "message": f"已自动裁切黑边（有效画面 {rect[0]}×{rect[1]}）",
+            "exercise": row_to_exercise(db, updated, include_history=True),
+        }
+    )
 
 
 @router.delete("/{exercise_id}")

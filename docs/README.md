@@ -17,7 +17,7 @@
 | **训练计划** | `/training` | [03-training.md](./guides/03-training.md) — 按日期记录、多度量输入与实时 PR 联动 |
 | **动作库** | `/exercises` | [04-exercises.md](./guides/04-exercises.md) — 检索筛选、本地演示视频、要点/常见错误与历史容量 |
 | **饮食营养** | `/diet` | [05-diet.md](./guides/05-diet.md) — 规划占位说明 |
-| **AI动作库导入** | `/ai-import` | [06-ai-import.md](./guides/06-ai-import.md) — 纯文本 LLM / 本地 GPU Whisper / 抖音 Cookie 配置与审核入库全流程 |
+| **AI动作库导入** | `/ai-import` | [06-ai-import.md](./guides/06-ai-import.md) — 抖音保存视频步骤、纯文本 LLM / 本机 GPU Whisper 配置与审核入库全流程 |
 
 ---
 

@@ -164,7 +164,7 @@ export interface WorkoutSession {
   entries: WorkoutEntryItem[];
 }
 
-export type VideoImportSourceType = 'douyin_url';
+export type VideoImportSourceType = 'bilibili_url' | 'upload';
 export type VideoImportStatus =
   | 'pending'
   | 'downloading'
@@ -182,6 +182,12 @@ export interface TranscriptSegment {
   start: number;
   end: number;
   text: string;
+}
+
+export interface ProgressLogEntry {
+  time: string;
+  stage: string;
+  message: string;
 }
 
 export interface ExerciseDraftItem {
@@ -209,7 +215,6 @@ export interface VideoImportItem {
   id: number;
   userId: number;
   sourceType: VideoImportSourceType;
-  shareText: string;
   sourceUrl: string;
   resolvedUrl: string | null;
   title: string;
@@ -222,21 +227,18 @@ export interface VideoImportItem {
   width: number | null;
   height: number | null;
   fileSizeBytes: number | null;
+  progressMessage: string;
+  progressLogs: ProgressLogEntry[];
   transcript: TranscriptSegment[];
   drafts: ExerciseDraftItem[];
   createdAt: string;
   updatedAt: string;
 }
 
-export type AsrModelOption = 'small' | 'medium' | 'large-v3-turbo';
-
 export interface ImportConfigStatus {
-  hasCookies: boolean;
-  cookiesLineCount: number;
   hasAiKey: boolean;
   provider: 'gemini' | 'openai';
   model: string;
   baseUrl: string;
-  asrModel: AsrModelOption;
 }
 
