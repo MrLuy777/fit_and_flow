@@ -21,6 +21,69 @@ MIGRATIONS: list[tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_tasks_completed ON tasks(completed);
         """,
     ),
+    (
+        "002_create_exercises_and_workouts",
+        """
+        CREATE TABLE IF NOT EXISTS exercises (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            muscle_group TEXT NOT NULL,
+            equipment TEXT NOT NULL,
+            metric_type TEXT NOT NULL DEFAULT 'weighted_reps',
+            cues_json TEXT NOT NULL DEFAULT '[]',
+            common_mistakes_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            video_path TEXT,
+            video_mime TEXT,
+            is_archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_exercises_user_archived ON exercises(user_id, is_archived);
+        CREATE INDEX IF NOT EXISTS idx_exercises_muscle ON exercises(muscle_group);
+        CREATE INDEX IF NOT EXISTS idx_exercises_equipment ON exercises(equipment);
+
+        CREATE TABLE IF NOT EXISTS workout_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            session_date TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '今日训练',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(user_id, session_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_workout_sessions_user_date ON workout_sessions(user_id, session_date DESC);
+
+        CREATE TABLE IF NOT EXISTS workout_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            session_id INTEGER NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
+            exercise_id INTEGER NOT NULL REFERENCES exercises(id) ON DELETE RESTRICT,
+            sort_order INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_workout_entries_session ON workout_entries(session_id, sort_order);
+        CREATE INDEX IF NOT EXISTS idx_workout_entries_exercise ON workout_entries(exercise_id);
+
+        CREATE TABLE IF NOT EXISTS workout_sets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            entry_id INTEGER NOT NULL REFERENCES workout_entries(id) ON DELETE CASCADE,
+            set_order INTEGER NOT NULL DEFAULT 1,
+            weight_kg REAL,
+            reps INTEGER,
+            duration_sec INTEGER,
+            distance_m REAL,
+            completed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_workout_sets_entry ON workout_sets(entry_id, set_order);
+        CREATE INDEX IF NOT EXISTS idx_workout_sets_completed ON workout_sets(completed);
+        """,
+    ),
 ]
 
 

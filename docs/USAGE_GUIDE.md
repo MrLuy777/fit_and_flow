@@ -82,4 +82,4 @@ Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -D
 
 ## 5. 数据备份
 
-所有已持久化的数据保存在 `data/fit-and-flow.db`（启用 WAL 模式）。停止服务后直接备份该文件（及同目录下可能存在的 `.db-wal` / `.db-shm`）即可。
+所有已持久化的数据保存在 `data/fit-and-flow.db`（启用 WAL 模式），本地上传的动作视频保存在 `data/uploads/videos/`。停止服务后直接备份整个 `data/` 目录即可完成完整备份或迁移。

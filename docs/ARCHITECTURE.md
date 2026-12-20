@@ -81,6 +81,8 @@
 | `POST /api/tasks` | 创建事项（Pydantic 校验） | `tasks` |
 | `PATCH /api/tasks/{task_id}` | 更新事项状态或内容 | `tasks` |
 | `DELETE /api/tasks/{task_id}` | 删除事项 | `tasks` |
+| `/api/exercises/*` | 自定义动作库、本地视频上传/流式播放、历史容量与 PR 查询（详见 [EXERCISE_AND_WORKOUT_DESIGN.md](./EXERCISE_AND_WORKOUT_DESIGN.md)） | `exercises` |
+| `/api/workouts/*` | 训练场次、动作条目与每组明细持久化 | `workouts` |
 
 FastAPI 启动后还提供自动生成的交互式接口文档：`http://localhost:3000/docs`。
 

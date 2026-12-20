@@ -55,8 +55,9 @@ fit-and-flow/
 │   ├── api/             # Python + FastAPI 后端服务、SQLite 迁移与 pytest 测试
 │   └── web/             # Vue 3 + Vite + Tailwind CSS v4 桌面/移动端 Web 应用
 ├── docs/
-│   ├── ARCHITECTURE.md  # 技术架构文档（含 FastAPI + Vue 3 + 微信小程序演进方案）
-│   └── USAGE_GUIDE.md   # 使用指南（安装启动、局域网/WSL2 访问、数据备份）
+│   ├── ARCHITECTURE.md               # 技术架构文档（含 FastAPI + Vue 3 + 微信小程序演进方案）
+│   ├── EXERCISE_AND_WORKOUT_DESIGN.md # 动作库与训练记录设计文档（Schema、交互与 API）
+│   └── USAGE_GUIDE.md                # 使用指南（安装启动、局域网/WSL2 访问、数据备份）
 ├── data/                # 运行时 SQLite 数据库目录（已 gitignore）
 ├── package.json
 ├── pnpm-workspace.yaml
@@ -68,4 +69,5 @@ fit-and-flow/
 ## 文档导航
 
 - [技术架构文档 (ARCHITECTURE.md)](./docs/ARCHITECTURE.md) — 架构分层、FastAPI 模块化设计、Vue 3 前端结构、多人用户与微信小程序接入方案。
+- [动作库与训练记录设计文档 (EXERCISE_AND_WORKOUT_DESIGN.md)](./docs/EXERCISE_AND_WORKOUT_DESIGN.md) — 动作库与训练模块的数据表结构、PR/容量联动逻辑与 API 契约。
 - [使用指南 (USAGE_GUIDE.md)](./docs/USAGE_GUIDE.md) — 日常启动、局域网与 WSL2 放行、环境变量与数据备份。

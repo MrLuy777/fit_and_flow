@@ -14,6 +14,10 @@ class Settings:
     db_path: Path
     web_dist_dir: Path
 
+    @property
+    def videos_dir(self) -> Path:
+        return self.data_dir / "uploads" / "videos"
+
 
 def get_settings() -> Settings:
     port = int(os.getenv("PORT", "3000"))
