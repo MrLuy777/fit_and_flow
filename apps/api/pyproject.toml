@@ -7,13 +7,17 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
     "pydantic>=2.10.0",
-    "python-multipart>=0.0.37",
+    "python-multipart>=0.0.20",
+    "httpx>=0.28.0",
+    "yt-dlp>=2026.8.0",
+    "faster-whisper>=1.2.0",
+    "nvidia-cublas-cu12>=12.9.3.13",
+    "nvidia-cudnn-cu12>=9.29.0.40",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3.0",
-    "httpx>=0.28.0",
 ]
 
 [tool.pytest.ini_options]

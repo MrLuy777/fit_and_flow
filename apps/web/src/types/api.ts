@@ -163,3 +163,80 @@ export interface WorkoutSession {
   notes: string;
   entries: WorkoutEntryItem[];
 }
+
+export type VideoImportSourceType = 'douyin_url';
+export type VideoImportStatus =
+  | 'pending'
+  | 'downloading'
+  | 'transcribing'
+  | 'analyzing'
+  | 'needs_ai_config'
+  | 'analysis_failed'
+  | 'ready_for_review'
+  | 'completed'
+  | 'failed';
+
+export type DraftReviewStatus = 'pending' | 'approved' | 'rejected';
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface ExerciseDraftItem {
+  id: number;
+  importId: number;
+  sortOrder: number;
+  name: string;
+  muscleGroup: MuscleGroup;
+  equipment: EquipmentType;
+  metricType: MetricType;
+  cues: string[];
+  commonMistakes: string[];
+  notes: string;
+  startSec: number | null;
+  endSec: number | null;
+  clipUrl: string | null;
+  matchedExerciseId: number | null;
+  reviewStatus: DraftReviewStatus;
+  approvedExerciseId: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VideoImportItem {
+  id: number;
+  userId: number;
+  sourceType: VideoImportSourceType;
+  shareText: string;
+  sourceUrl: string;
+  resolvedUrl: string | null;
+  title: string;
+  author: string;
+  status: VideoImportStatus;
+  errorMessage: string;
+  videoUrl: string | null;
+  thumbnailUrl: string | null;
+  durationSec: number | null;
+  width: number | null;
+  height: number | null;
+  fileSizeBytes: number | null;
+  transcript: TranscriptSegment[];
+  drafts: ExerciseDraftItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AsrModelOption = 'small' | 'medium' | 'large-v3-turbo';
+
+export interface ImportConfigStatus {
+  hasCookies: boolean;
+  cookiesLineCount: number;
+  hasAiKey: boolean;
+  provider: 'gemini' | 'openai';
+  model: string;
+  baseUrl: string;
+  asrModel: AsrModelOption;
+}
+

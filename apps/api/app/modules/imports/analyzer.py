@@ -1,0 +1,321 @@
+import json
+import os
+from dataclasses import dataclass
+from typing import Any, Optional
+
+import httpx
+
+from app.config import Settings
+from app.modules.exercises.service import EQUIPMENT_TYPES, METRIC_TYPES, MUSCLE_GROUPS
+from app.modules.imports.asr import format_transcript_timeline
+
+SYSTEM_PROMPT = f"""你是一个专业的健身动作整理助手。
+下面会给你一段从健身教学视频中提取的「中文语音讲解时间轴（纯文本）」，格式为 `[开始秒 - 结束秒] 讲解内容`。
+请根据讲解内容与时间轴，识别出视频里讲解的所有独立健身动作，并按时间顺序输出结构化 JSON。
+
+返回格式必须是纯 JSON 对象，结构如下：
+{{
+  "exercises": [
+    {{
+      "name": "动作中文名称（简洁标准，如：高位下拉）",
+      "muscleGroup": "必须从以下枚举选一: {', '.join(MUSCLE_GROUPS)}",
+      "equipment": "必须从以下枚举选一: {', '.join(EQUIPMENT_TYPES)}",
+      "metricType": "必须从以下枚举选一: {', '.join(METRIC_TYPES)}",
+      "cues": ["动作要点1", "动作要点2"],
+      "commonMistakes": ["常见错误1"],
+      "notes": "补充说明或组数建议（可为空字符串）",
+      "startSec": 0.0,
+      "endSec": 12.5
+    }}
+  ]
+}}
+
+要求：
+1. 仅输出合法 JSON，不要输出 Markdown 代码块或任何额外解释文字。
+2. startSec 和 endSec 请严格参照时间轴中该动作讲解/演示的起止时间，后续将用于本地视频自动切片供人工微调。
+3. 如果语音中有口误或同音错别字（如把“肱三头肌”识别成同音词），请按健身专业术语自动纠偏。"""
+
+
+class AIConfigMissingError(RuntimeError):
+    """Raised when no LLM provider key is configured."""
+
+
+@dataclass(frozen=True)
+class AIConfig:
+    provider: str  # "openai" | "gemini"
+    api_key: str
+    model: str
+    base_url: str
+
+
+def _is_local_base_url(base_url: str) -> bool:
+    lower = base_url.lower()
+    return (
+        lower.startswith("http://localhost")
+        or lower.startswith("http://127.0.0.1")
+        or lower.startswith("http://0.0.0.0")
+    )
+
+
+def load_ai_config(settings: Settings) -> AIConfig:
+    file_cfg: dict[str, Any] = {}
+    if settings.ai_config_path.is_file():
+        try:
+            file_cfg = json.loads(settings.ai_config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            file_cfg = {}
+
+    provider = str(file_cfg.get("provider") or os.getenv("AI_PROVIDER") or "").strip().lower()
+    api_key = str(file_cfg.get("apiKey") or "").strip()
+    model = str(file_cfg.get("model") or os.getenv("AI_MODEL") or "").strip()
+    base_url = str(file_cfg.get("baseUrl") or os.getenv("OPENAI_BASE_URL") or "").strip()
+
+    if not api_key:
+        if provider == "gemini":
+            api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        elif provider == "openai":
+            api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        else:
+            openai_env = os.getenv("OPENAI_API_KEY", "").strip()
+            gemini_env = os.getenv("GEMINI_API_KEY", "").strip()
+            if openai_env:
+                provider = "openai"
+                api_key = openai_env
+            elif gemini_env:
+                provider = "gemini"
+                api_key = gemini_env
+
+    if not provider:
+        provider = "openai"
+
+    if provider == "openai" and not api_key and base_url and _is_local_base_url(base_url):
+        api_key = "local-llm"
+
+    if not api_key:
+        raise AIConfigMissingError(
+            "本地语音时间轴已提取完成，但尚未配置纯文本 LLM 的 API Key（支持 DeepSeek / 通义千问 / Gemini / 本地 Ollama）。请在右上角「AI 与 Cookie 设置」中配置后点击「AI 重新拆解」。"
+        )
+
+    if provider == "gemini":
+        model = model or "gemini-2.5-flash"
+        base_url = (base_url or "https://generativelanguage.googleapis.com").rstrip("/")
+    else:
+        provider = "openai"
+        model = model or "gpt-4o-mini"
+        base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
+
+    return AIConfig(provider=provider, api_key=api_key, model=model, base_url=base_url)
+
+
+def save_ai_config(
+    settings: Settings,
+    *,
+    provider: str,
+    api_key: Optional[str],
+    model: str,
+    base_url: str,
+    asr_model: Optional[str] = None,
+) -> dict[str, Any]:
+    existing: dict[str, Any] = {}
+    if settings.ai_config_path.is_file():
+        try:
+            existing = json.loads(settings.ai_config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+
+    next_key = existing.get("apiKey", "") if api_key is None else api_key.strip()
+    next_asr = (
+        asr_model.strip()
+        if asr_model is not None and asr_model.strip()
+        else str(existing.get("asrModel") or settings.asr_model_name)
+    )
+    data = {
+        "provider": provider if provider in ("gemini", "openai") else "openai",
+        "apiKey": next_key,
+        "model": model.strip(),
+        "baseUrl": base_url.strip(),
+        "asrModel": next_asr,
+    }
+    settings.ai_config_path.parent.mkdir(parents=True, exist_ok=True)
+    settings.ai_config_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return get_public_ai_config(settings)
+
+
+def get_public_ai_config(settings: Settings) -> dict[str, Any]:
+    file_cfg: dict[str, Any] = {}
+    if settings.ai_config_path.is_file():
+        try:
+            file_cfg = json.loads(settings.ai_config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            file_cfg = {}
+
+    provider = str(file_cfg.get("provider") or os.getenv("AI_PROVIDER") or "openai").lower()
+    if provider not in ("gemini", "openai"):
+        provider = "openai"
+
+    base_url = str(file_cfg.get("baseUrl") or os.getenv("OPENAI_BASE_URL") or "").strip()
+    file_key = str(file_cfg.get("apiKey") or "").strip()
+    env_key = os.getenv("GEMINI_API_KEY" if provider == "gemini" else "OPENAI_API_KEY", "").strip()
+    has_key = bool(file_key or env_key or (provider == "openai" and base_url and _is_local_base_url(base_url)))
+    asr_model = str(file_cfg.get("asrModel") or settings.asr_model_name).strip() or "small"
+
+    return {
+        "hasAiKey": has_key,
+        "provider": provider,
+        "model": str(file_cfg.get("model") or os.getenv("AI_MODEL") or ""),
+        "baseUrl": base_url,
+        "asrModel": asr_model,
+    }
+
+
+def _strip_json_fences(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
+def normalize_analyzed_exercises(
+    raw_text: str, duration_sec: Optional[float]
+) -> list[dict[str, Any]]:
+    parsed = json.loads(_strip_json_fences(raw_text))
+    items = parsed.get("exercises") if isinstance(parsed, dict) else parsed
+    if not isinstance(items, list) or len(items) == 0:
+        raise ValueError("LLM 未能从时间轴中识别出有效的健身动作")
+
+    normalized: list[dict[str, Any]] = []
+    for idx, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+
+        mg = str(item.get("muscleGroup") or "full_body").strip()
+        if mg not in MUSCLE_GROUPS:
+            mg = "full_body"
+
+        eq = str(item.get("equipment") or "其他").strip()
+        if eq not in EQUIPMENT_TYPES:
+            eq = "其他"
+
+        mt = str(item.get("metricType") or "weighted_reps").strip()
+        if mt not in METRIC_TYPES:
+            mt = "weighted_reps"
+
+        cues = [str(c).strip() for c in (item.get("cues") or []) if str(c).strip()]
+        mistakes = [
+            str(m).strip() for m in (item.get("commonMistakes") or []) if str(m).strip()
+        ]
+        notes = str(item.get("notes") or "").strip()
+
+        start_val = item.get("startSec")
+        end_val = item.get("endSec")
+        start_sec = float(start_val) if isinstance(start_val, (int, float)) else None
+        end_sec = float(end_val) if isinstance(end_val, (int, float)) else None
+
+        if start_sec is not None:
+            start_sec = max(0.0, round(start_sec, 2))
+        if end_sec is not None:
+            if duration_sec is not None:
+                end_sec = min(float(duration_sec), round(end_sec, 2))
+            else:
+                end_sec = round(end_sec, 2)
+        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+            start_sec = None
+            end_sec = None
+
+        normalized.append(
+            {
+                "sortOrder": idx,
+                "name": name[:100],
+                "muscleGroup": mg,
+                "equipment": eq,
+                "metricType": mt,
+                "cues": cues,
+                "commonMistakes": mistakes,
+                "notes": notes[:2000],
+                "startSec": start_sec,
+                "endSec": end_sec,
+            }
+        )
+
+    if not normalized:
+        raise ValueError("LLM 返回结果中不包含有效动作")
+    return normalized
+
+
+def _build_user_prompt(
+    transcript_segments: list[dict[str, Any]],
+    title: str,
+    duration_sec: Optional[float],
+) -> str:
+    timeline_text = format_transcript_timeline(transcript_segments)
+    return (
+        f"视频标题/文案：{title or '无'}\n"
+        f"视频总时长：{duration_sec or '未知'} 秒\n\n"
+        f"本地语音识别时间轴：\n{timeline_text}"
+    )
+
+
+def _call_openai_text(user_prompt: str, cfg: AIConfig) -> str:
+    with httpx.Client(timeout=90.0) as client:
+        res = client.post(
+            f"{cfg.base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {cfg.api_key}"},
+            json={
+                "model": cfg.model,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.2,
+            },
+        )
+        res.raise_for_status()
+        data = res.json()
+        choices = data.get("choices") or []
+        return str((choices[0].get("message") or {}).get("content") or "")
+
+
+def _call_gemini_text(user_prompt: str, cfg: AIConfig) -> str:
+    with httpx.Client(timeout=90.0) as client:
+        res = client.post(
+            f"{cfg.base_url}/v1beta/models/{cfg.model}:generateContent?key={cfg.api_key}",
+            json={
+                "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": [{"parts": [{"text": user_prompt}]}],
+                "generationConfig": {"responseMimeType": "application/json"},
+            },
+        )
+        res.raise_for_status()
+        data = res.json()
+        candidates = data.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        return str(parts[0].get("text") or "")
+
+
+def analyze_transcript_to_drafts(
+    transcript_segments: list[dict[str, Any]],
+    title: str,
+    duration_sec: Optional[float],
+    settings: Settings,
+) -> list[dict[str, Any]]:
+    """Send pure-text prompt + ASR timeline to LLM (no video bytes sent) and normalize drafts."""
+    if not transcript_segments:
+        raise ValueError("语音时间轴为空，无法进行纯文本动作拆解")
+
+    cfg = load_ai_config(settings)
+    user_prompt = _build_user_prompt(transcript_segments, title, duration_sec)
+    if cfg.provider == "gemini":
+        raw_text = _call_gemini_text(user_prompt, cfg)
+    else:
+        raw_text = _call_openai_text(user_prompt, cfg)
+    return normalize_analyzed_exercises(raw_text, duration_sec)

@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router';
+import AiImportView from '../views/AiImportView.vue';
 import DashboardView from '../views/DashboardView.vue';
 import DietView from '../views/DietView.vue';
 import ExerciseDetailView from '../views/ExerciseDetailView.vue';
@@ -16,6 +17,7 @@ export const router = createRouter({
     { path: '/exercises/:id', name: 'exercise-detail', component: ExerciseDetailView },
     { path: '/fitness', redirect: '/training' },
     { path: '/diet', name: 'diet', component: DietView },
+    { path: '/ai-import', name: 'ai-import', component: AiImportView },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 });

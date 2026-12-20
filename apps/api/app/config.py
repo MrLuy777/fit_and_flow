@@ -18,6 +18,35 @@ class Settings:
     def videos_dir(self) -> Path:
         return self.data_dir / "uploads" / "videos"
 
+    @property
+    def imports_dir(self) -> Path:
+        return self.data_dir / "uploads" / "imports"
+
+    @property
+    def douyin_cookies_path(self) -> Path:
+        env_path = os.getenv("DOUYIN_COOKIES_FILE")
+        if env_path:
+            return Path(env_path).resolve()
+        return self.data_dir / "douyin_cookies.txt"
+
+    @property
+    def ai_config_path(self) -> Path:
+        return self.data_dir / "ai_import_config.json"
+
+    @property
+    def asr_python_bin(self) -> str:
+        import sys
+
+        return os.getenv("ASR_PYTHON_BIN") or sys.executable
+
+    @property
+    def asr_model_name(self) -> str:
+        return os.getenv("ASR_MODEL", "small")
+
+    @property
+    def asr_device(self) -> str:
+        return os.getenv("ASR_DEVICE", "cuda")
+
 
 def get_settings() -> Settings:
     port = int(os.getenv("PORT", "3000"))

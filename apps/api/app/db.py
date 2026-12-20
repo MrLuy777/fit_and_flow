@@ -84,6 +84,67 @@ MIGRATIONS: list[tuple[str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_workout_sets_completed ON workout_sets(completed);
         """,
     ),
+    (
+        "003_create_video_imports",
+        """
+        CREATE TABLE IF NOT EXISTS video_imports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            source_type TEXT NOT NULL DEFAULT 'douyin_url',
+            share_text TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            resolved_url TEXT,
+            title TEXT NOT NULL DEFAULT '',
+            author TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            error_message TEXT NOT NULL DEFAULT '',
+            video_path TEXT,
+            video_mime TEXT,
+            thumbnail_path TEXT,
+            duration_sec REAL,
+            width INTEGER,
+            height INTEGER,
+            file_size_bytes INTEGER,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_video_imports_user_created ON video_imports(user_id, id DESC);
+        """,
+    ),
+    (
+        "004_create_exercise_drafts",
+        """
+        CREATE TABLE IF NOT EXISTS exercise_drafts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            import_id INTEGER NOT NULL REFERENCES video_imports(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            muscle_group TEXT NOT NULL DEFAULT 'full_body',
+            equipment TEXT NOT NULL DEFAULT '其他',
+            metric_type TEXT NOT NULL DEFAULT 'weighted_reps',
+            cues_json TEXT NOT NULL DEFAULT '[]',
+            common_mistakes_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            start_sec REAL,
+            end_sec REAL,
+            clip_path TEXT,
+            matched_exercise_id INTEGER REFERENCES exercises(id) ON DELETE SET NULL,
+            review_status TEXT NOT NULL DEFAULT 'pending',
+            approved_exercise_id INTEGER REFERENCES exercises(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_exercise_drafts_import ON exercise_drafts(import_id, sort_order);
+        CREATE INDEX IF NOT EXISTS idx_exercise_drafts_status ON exercise_drafts(review_status);
+        """,
+    ),
+    (
+        "005_add_import_transcript",
+        """
+        ALTER TABLE video_imports ADD COLUMN transcript_json TEXT NOT NULL DEFAULT '[]';
+        """,
+    ),
 ]
 
 

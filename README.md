@@ -55,9 +55,19 @@ fit-and-flow/
 │   ├── api/             # Python + FastAPI 后端服务、SQLite 迁移与 pytest 测试
 │   └── web/             # Vue 3 + Vite + Tailwind CSS v4 桌面/移动端 Web 应用
 ├── docs/
-│   ├── ARCHITECTURE.md               # 技术架构文档（含 FastAPI + Vue 3 + 微信小程序演进方案）
-│   ├── EXERCISE_AND_WORKOUT_DESIGN.md # 动作库与训练记录设计文档（Schema、交互与 API）
-│   └── USAGE_GUIDE.md                # 使用指南（安装启动、局域网/WSL2 访问、数据备份）
+│   ├── README.md                          # 文档中心总索引（使用指南 vs 技术设计）
+│   ├── guides/                            # 功能使用与配置文档（按左侧导航栏 Tab 拆分）
+│   │   ├── DEPLOYMENT_AND_SETUP.md        # 安装启动、局域网/WSL2 访问、环境变量与数据备份
+│   │   ├── 01-dashboard.md                # 总览使用指南
+│   │   ├── 02-tasks.md                    # 日常事项使用指南
+│   │   ├── 03-training.md                 # 训练计划使用指南
+│   │   ├── 04-exercises.md                # 动作库使用指南
+│   │   ├── 05-diet.md                     # 饮食营养说明
+│   │   └── 06-ai-import.md                # AI动作库导入配置与使用指南
+│   └── design/                            # 技术设计与架构文档
+│       ├── ARCHITECTURE.md                # 技术架构文档（FastAPI + Vue 3 + 微信小程序演进）
+│       ├── EXERCISE_AND_WORKOUT.md        # 动作库与训练记录设计文档（Schema、交互与 API）
+│       └── AI_EXERCISE_IMPORT.md          # AI动作库导入技术框架与设计文档
 ├── data/                # 运行时 SQLite 数据库目录（已 gitignore）
 ├── package.json
 ├── pnpm-workspace.yaml
@@ -68,6 +78,6 @@ fit-and-flow/
 
 ## 文档导航
 
-- [技术架构文档 (ARCHITECTURE.md)](./docs/ARCHITECTURE.md) — 架构分层、FastAPI 模块化设计、Vue 3 前端结构、多人用户与微信小程序接入方案。
-- [动作库与训练记录设计文档 (EXERCISE_AND_WORKOUT_DESIGN.md)](./docs/EXERCISE_AND_WORKOUT_DESIGN.md) — 动作库与训练模块的数据表结构、PR/容量联动逻辑与 API 契约。
-- [使用指南 (USAGE_GUIDE.md)](./docs/USAGE_GUIDE.md) — 日常启动、局域网与 WSL2 放行、环境变量与数据备份。
+- [文档中心索引 (docs/README.md)](./docs/README.md) — **推荐入口**：按「功能使用指南」与「技术设计文档」分类导航。
+- **使用与配置指南**：[部署与备份](./docs/guides/DEPLOYMENT_AND_SETUP.md) · [总览](./docs/guides/01-dashboard.md) · [日常事项](./docs/guides/02-tasks.md) · [训练计划](./docs/guides/03-training.md) · [动作库](./docs/guides/04-exercises.md) · [饮食营养](./docs/guides/05-diet.md) · [AI动作库导入](./docs/guides/06-ai-import.md)
+- **技术设计与架构**：[技术架构](./docs/design/ARCHITECTURE.md) · [动作库与训练记录设计](./docs/design/EXERCISE_AND_WORKOUT.md) · [AI动作库导入设计](./docs/design/AI_EXERCISE_IMPORT.md)

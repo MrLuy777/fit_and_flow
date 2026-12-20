@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import Settings, get_settings
 from app.db import init_database
 from app.modules.exercises.router import router as exercises_router
+from app.modules.imports.router import router as imports_router
 from app.modules.system.router import router as system_router
 from app.modules.tasks.router import router as tasks_router
 from app.modules.workouts.router import router as workouts_router
@@ -62,6 +63,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.include_router(system_router)
     app.include_router(tasks_router)
     app.include_router(exercises_router)
+    app.include_router(imports_router)
     app.include_router(workouts_router)
 
     # Serve built Vue 3 SPA if available (single-port self-hosted mode)

@@ -1,6 +1,11 @@
 import json
+import mimetypes
 import sqlite3
+from pathlib import Path
 from typing import Any, Optional
+from uuid import uuid4
+
+from app.utils.media import trim_or_copy_video
 
 MUSCLE_GROUPS = (
     "chest",
@@ -315,3 +320,103 @@ def row_to_exercise(
         payload["history"] = history
 
     return payload
+
+
+def find_exercise_by_name(db: sqlite3.Connection, name: str) -> Optional[dict[str, Any]]:
+    """Find an active exercise matching the given name (case-insensitive trimmed)."""
+    clean = name.strip()
+    if not clean:
+        return None
+    row = db.execute(
+        """
+        SELECT id, name, muscle_group, equipment, metric_type
+        FROM exercises
+        WHERE user_id = 1 AND is_archived = 0 AND LOWER(TRIM(name)) = LOWER(?)
+        LIMIT 1
+        """,
+        (clean,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "muscleGroup": row["muscle_group"],
+        "equipment": row["equipment"],
+        "metricType": row["metric_type"],
+    }
+
+
+def create_exercise_with_source_video(
+    db: sqlite3.Connection,
+    videos_dir: Path,
+    *,
+    name: str,
+    muscle_group: str,
+    equipment: str,
+    metric_type: str,
+    cues: list[str],
+    common_mistakes: list[str],
+    notes: str,
+    source_video_path: Path,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+) -> dict[str, Any]:
+    """Domain service entry point for external modules to create an exercise with a video clip."""
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("动作名称不能为空")
+
+    cues_json = json.dumps([c.strip() for c in cues if c and c.strip()], ensure_ascii=False)
+    mistakes_json = json.dumps(
+        [m.strip() for m in common_mistakes if m and m.strip()], ensure_ascii=False
+    )
+
+    videos_dir.mkdir(parents=True, exist_ok=True)
+    with db:
+        cur = db.execute(
+            """
+            INSERT INTO exercises (
+                user_id, name, muscle_group, equipment, metric_type,
+                cues_json, common_mistakes_json, notes
+            )
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                clean_name,
+                muscle_group,
+                equipment,
+                metric_type,
+                cues_json,
+                mistakes_json,
+                notes.strip(),
+            ),
+        )
+        ex_id = cur.lastrowid
+
+    is_trimmed = start_sec is not None or end_sec is not None
+    dest_ext = ".mp4" if is_trimmed else source_video_path.suffix.lower()
+    dest_filename = f"ex_{ex_id}_{uuid4().hex[:12]}{dest_ext}"
+    dest_video = videos_dir / dest_filename
+
+    try:
+        trim_or_copy_video(source_video_path, dest_video, start_sec, end_sec)
+    except Exception:
+        with db:
+            db.execute("DELETE FROM exercises WHERE id = ?", (ex_id,))
+        raise
+
+    mime_type = mimetypes.guess_type(str(dest_video))[0] or "video/mp4"
+    with db:
+        db.execute(
+            """
+            UPDATE exercises
+            SET video_path = ?, video_mime = ?, updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (dest_filename, mime_type, ex_id),
+        )
+        row = db.execute("SELECT * FROM exercises WHERE id = ?", (ex_id,)).fetchone()
+
+    return row_to_exercise(db, row, include_history=True)
+

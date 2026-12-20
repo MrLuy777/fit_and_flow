@@ -1,6 +1,5 @@
 import json
 import mimetypes
-import re
 import sqlite3
 from pathlib import Path
 from typing import Literal, Optional
@@ -16,12 +15,12 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.db import get_connection
 from app.modules.exercises.service import row_to_exercise
 from app.schemas.common import ok_response
+from app.utils.media import safe_remove_file, stream_media_file
 
 MuscleGroup = Literal[
     "chest",
@@ -90,94 +89,12 @@ def _get_db(request: Request):
         conn.close()
 
 
-def _safe_remove_video(videos_dir: Path, filename: str | None) -> None:
-    if not filename:
-        return
-    clean_name = Path(filename).name
-    target = (videos_dir / clean_name).resolve()
-    if target.parent == videos_dir.resolve() and target.is_file():
-        target.unlink(missing_ok=True)
-
-
 router = APIRouter(prefix="/api/exercises", tags=["exercises"])
 
 
 @router.get("/media/{filename}")
 def stream_exercise_video(filename: str, request: Request):
-    if Path(filename).name != filename:
-        raise HTTPException(status_code=400, detail="非法视频文件名")
-
-    videos_dir = request.app.state.settings.videos_dir.resolve()
-    file_path = (videos_dir / filename).resolve()
-    if file_path.parent != videos_dir or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="视频文件不存在")
-
-    file_size = file_path.stat().st_size
-    media_type, _ = mimetypes.guess_type(str(file_path))
-    content_type = media_type or "video/mp4"
-
-    range_header = request.headers.get("range")
-    if not range_header:
-        return FileResponse(
-            path=file_path,
-            media_type=content_type,
-            headers={"Accept-Ranges": "bytes"},
-        )
-
-    match = re.match(r"^bytes=(\d*)-(\d*)$", range_header.strip())
-    if not match:
-        raise HTTPException(
-            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
-            detail="无效的 Range 请求头",
-        )
-
-    start_str, end_str = match.groups()
-    if not start_str and not end_str:
-        raise HTTPException(
-            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
-            detail="无效的 Range 范围",
-        )
-
-    if start_str:
-        start = int(start_str)
-        end = int(end_str) if end_str else file_size - 1
-    else:
-        suffix_len = int(end_str)
-        start = max(file_size - suffix_len, 0)
-        end = file_size - 1
-
-    if start >= file_size or end < start:
-        return StreamingResponse(
-            iter(()),
-            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
-            headers={"Content-Range": f"bytes */{file_size}"},
-        )
-
-    end = min(end, file_size - 1)
-    content_length = end - start + 1
-
-    def file_iterator(chunk_size: int = 256 * 1024):
-        with open(file_path, "rb") as f:
-            f.seek(start)
-            remaining = content_length
-            while remaining > 0:
-                chunk = f.read(min(chunk_size, remaining))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
-                yield chunk
-
-    headers = {
-        "Content-Range": f"bytes {start}-{end}/{file_size}",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(content_length),
-    }
-    return StreamingResponse(
-        file_iterator(),
-        status_code=status.HTTP_206_PARTIAL_CONTENT,
-        media_type=content_type,
-        headers=headers,
-    )
+    return stream_media_file(request.app.state.settings.videos_dir, filename, request)
 
 
 @router.get("")
@@ -419,7 +336,7 @@ async def upload_exercise_video(
         ).fetchone()
 
     if old_video_path and old_video_path != new_filename:
-        _safe_remove_video(videos_dir, old_video_path)
+        safe_remove_file(videos_dir, old_video_path)
 
     return ok_response(row_to_exercise(db, updated, include_history=True))
 
@@ -452,7 +369,7 @@ def delete_exercise_video(
             (exercise_id,),
         ).fetchone()
 
-    _safe_remove_video(request.app.state.settings.videos_dir, old_video_path)
+    safe_remove_file(request.app.state.settings.videos_dir, old_video_path)
     return ok_response(row_to_exercise(db, updated, include_history=True))
 
 
@@ -492,5 +409,5 @@ def delete_or_archive_exercise(
             (exercise_id,),
         )
 
-    _safe_remove_video(request.app.state.settings.videos_dir, existing["video_path"])
+    safe_remove_file(request.app.state.settings.videos_dir, existing["video_path"])
     return ok_response({"deleted": True, "archived": False, "id": exercise_id})

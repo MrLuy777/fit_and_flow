@@ -16,7 +16,7 @@
 
 ## 2. 数据库 Schema（SQLite）
 
-迁移编号：`002_create_exercises_and_workouts`（定义于 [db.py](../apps/api/app/db.py)）。所有核心表均预留 `user_id` 列（默认 `1`），并开启 `PRAGMA foreign_keys = ON`。
+迁移编号：`002_create_exercises_and_workouts`（定义于 [db.py](../../apps/api/app/db.py)）。所有核心表均预留 `user_id` 列（默认 `1`），并开启 `PRAGMA foreign_keys = ON`。
 
 ```text
 exercises (动作库主表)
@@ -150,6 +150,6 @@ workout_sets (每组训练明细)
 
 ## 5. 前端页面与路由
 
-- `/exercises`（[ExercisesView.vue](../apps/web/src/views/ExercisesView.vue)）：顶部搜索框 + 主肌群/器械分类筛选，动作卡片采用**单列一行一卡**布局，点击整卡进入详情页。
-- `/exercises/:id`（[ExerciseDetailView.vue](../apps/web/src/views/ExerciseDetailView.vue)）：独立详情页，顶部操作栏（编辑、删除/归档、加入今日训练）+ 原生 `<video controls>` 直放播放器 + PR/累计容量概览 + 动作要点/常见错误 + 可直接保存的个人备注 + 历史容量与组数明细。
-- `/training`（[TrainingView.vue](../apps/web/src/views/TrainingView.vue)）：按日期记录训练，依据 `metric_type` 自适应渲染输入列，实时保存并联动动作库 PR 与历史容量。
+- `/exercises`（[ExercisesView.vue](../../apps/web/src/views/ExercisesView.vue)）：顶部搜索框 + 主肌群/器械分类筛选，动作卡片采用**单列一行一卡**布局，点击整卡进入详情页。
+- `/exercises/:id`（[ExerciseDetailView.vue](../../apps/web/src/views/ExerciseDetailView.vue)）：独立详情页，顶部操作栏（编辑、删除/归档、加入今日训练）+ 原生 `<video controls>` 直放播放器 + PR/累计容量概览 + 动作要点/常见错误 + 可直接保存的个人备注 + 历史容量与组数明细。
+- `/training`（[TrainingView.vue](../../apps/web/src/views/TrainingView.vue)）：按日期记录训练，依据 `metric_type` 自适应渲染输入列，实时保存并联动动作库 PR 与历史容量。

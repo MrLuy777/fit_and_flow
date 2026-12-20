@@ -3,11 +3,18 @@ import {
   CheckSquare,
   Dumbbell,
   LayoutDashboard,
+  Sparkles,
   Utensils,
 } from 'lucide-vue-next';
 import type { Component } from 'vue';
 
-export type ModuleId = 'dashboard' | 'tasks' | 'training' | 'exercises' | 'diet';
+export type ModuleId =
+  | 'dashboard'
+  | 'tasks'
+  | 'training'
+  | 'exercises'
+  | 'diet'
+  | 'ai_import';
 
 export interface AppModule {
   id: ModuleId;
@@ -64,5 +71,14 @@ export const APP_MODULES: AppModule[] = [
     description: '三餐记录、热量与宏量营养素追踪',
     icon: Utensils,
     ready: false,
+  },
+  {
+    id: 'ai_import',
+    path: '/ai-import',
+    label: 'AI动作库导入',
+    shortLabel: 'AI导入',
+    description: '输入抖音视频链接，AI拆解动作并人工审核入库',
+    icon: Sparkles,
+    ready: true,
   },
 ];
