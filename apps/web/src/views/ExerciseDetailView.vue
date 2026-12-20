@@ -404,77 +404,79 @@ async function handleAddToTodayWorkout() {
           {{ cropNotice }}
         </div>
 
-        <div v-if="exercise.videoUrl" class="flex justify-center rounded-xl bg-slate-100/80 p-1.5">
-          <video
-            ref="detailVideoRef"
-            :key="exercise.videoUrl + exercise.updatedAt"
-            :src="exercise.videoUrl"
-            controls
-            playsinline
-            preload="metadata"
-            @timeupdate="onDetailTimeUpdate"
-            class="w-full max-h-[70vh] sm:max-h-[640px] rounded-lg bg-black shadow-xs"
-          ></video>
-        </div>
-
-        <div
-          v-if="exercise.videoUrl && showTrimBar"
-          class="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-3 text-xs"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-medium text-slate-700">
-              拖动上方视频进度条后点「设为起点 / 终点」即可裁掉多余片头片尾
-            </span>
-            <span class="font-mono text-violet-700 font-semibold">
-              当前播放：{{ currentDetailTime.toFixed(1) }}s
-            </span>
+        <template v-if="exercise.videoUrl">
+          <div class="flex justify-center rounded-xl bg-slate-100/80 p-1.5">
+            <video
+              ref="detailVideoRef"
+              :key="exercise.videoUrl + exercise.updatedAt"
+              :src="exercise.videoUrl"
+              controls
+              playsinline
+              preload="metadata"
+              @timeupdate="onDetailTimeUpdate"
+              class="w-full max-h-[70vh] sm:max-h-[640px] rounded-lg bg-black shadow-xs"
+            ></video>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              @click="trimStartSec = currentDetailTime"
-              class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700"
-            >
-              设为起点 ({{ currentDetailTime.toFixed(1) }}s)
-            </button>
-            <button
-              type="button"
-              @click="trimEndSec = currentDetailTime"
-              class="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800"
-            >
-              设为终点 ({{ currentDetailTime.toFixed(1) }}s)
-            </button>
+          <div
+            v-if="showTrimBar"
+            class="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-3 text-xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-medium text-slate-700">
+                拖动上方视频进度条后点「设为起点 / 终点」即可裁掉多余片头片尾
+              </span>
+              <span class="font-mono text-violet-700 font-semibold">
+                当前播放：{{ currentDetailTime.toFixed(1) }}s
+              </span>
+            </div>
 
-            <div class="flex items-center gap-1.5 ml-auto">
-              <span class="text-slate-500">起点(s):</span>
-              <input
-                v-model.number="trimStartSec"
-                type="number"
-                step="0.5"
-                min="0"
-                class="w-20 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
-              />
-              <span class="text-slate-500">终点(s):</span>
-              <input
-                v-model.number="trimEndSec"
-                type="number"
-                step="0.5"
-                min="0.5"
-                placeholder="至片尾"
-                class="w-20 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
-              />
+            <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                :disabled="trimmingVideo"
-                @click="handleTrimExerciseVideo"
-                class="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50"
+                @click="trimStartSec = currentDetailTime"
+                class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700"
               >
-                {{ trimmingVideo ? '裁剪中...' : '确认裁剪' }}
+                设为起点 ({{ currentDetailTime.toFixed(1) }}s)
               </button>
+              <button
+                type="button"
+                @click="trimEndSec = currentDetailTime"
+                class="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800"
+              >
+                设为终点 ({{ currentDetailTime.toFixed(1) }}s)
+              </button>
+
+              <div class="flex items-center gap-1.5 ml-auto">
+                <span class="text-slate-500">起点(s):</span>
+                <input
+                  v-model.number="trimStartSec"
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  class="w-20 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
+                />
+                <span class="text-slate-500">终点(s):</span>
+                <input
+                  v-model.number="trimEndSec"
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  placeholder="至片尾"
+                  class="w-20 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
+                />
+                <button
+                  type="button"
+                  :disabled="trimmingVideo"
+                  @click="handleTrimExerciseVideo"
+                  class="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {{ trimmingVideo ? '裁剪中...' : '确认裁剪' }}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        </template>
 
         <label
           v-else
