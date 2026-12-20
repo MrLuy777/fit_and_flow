@@ -34,6 +34,29 @@ export function reanalyzeImport(importId: number) {
   });
 }
 
+export function analyzeImportRange(
+  importId: number,
+  payload: {
+    startSec: number | null;
+    endSec: number | null;
+    hintName: string;
+  }
+) {
+  return apiRequest<{
+    name: string;
+    category: ExerciseCategory;
+    muscleGroup: MuscleGroup;
+    equipment: EquipmentType;
+    metricType: MetricType;
+    cues: string[];
+    commonMistakes: string[];
+    notes: string;
+  }>(`/api/imports/${importId}/analyze-range`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function autoCropImport(importId: number) {
   return apiRequest<{ cropped: boolean; message: string; importItem: VideoImportItem }>(
     `/api/imports/${importId}/auto-crop`,
@@ -59,6 +82,27 @@ export function updateImportConfig(payload: {
 }) {
   return apiRequest<ImportConfigStatus>('/api/imports/config', {
     method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createDraft(
+  importId: number,
+  payload: {
+    name: string;
+    category: ExerciseCategory;
+    muscleGroup: MuscleGroup;
+    equipment: EquipmentType;
+    metricType: MetricType;
+    cues: string[];
+    commonMistakes: string[];
+    notes: string;
+    startSec: number | null;
+    endSec: number | null;
+  }
+) {
+  return apiRequest<ExerciseDraftItem>(`/api/imports/${importId}/drafts`, {
+    method: 'POST',
     body: JSON.stringify(payload),
   });
 }
@@ -93,6 +137,12 @@ export function approveDraft(draftId: number) {
 
 export function rejectDraft(draftId: number) {
   return apiRequest<ExerciseDraftItem>(`/api/imports/drafts/${draftId}/reject`, {
+    method: 'POST',
+  });
+}
+
+export function restoreDraft(draftId: number) {
+  return apiRequest<ExerciseDraftItem>(`/api/imports/drafts/${draftId}/restore`, {
     method: 'POST',
   });
 }

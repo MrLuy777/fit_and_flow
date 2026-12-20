@@ -214,6 +214,10 @@ export interface WorkoutPlanItem {
   exerciseId: number;
   sortOrder: number;
   targetSets: number;
+  targetWeightKg: number | null;
+  targetReps: number | null;
+  targetDurationSec: number | null;
+  targetDistanceM: number | null;
   notes: string;
   lastRecord: LastExerciseRecord | null;
   exercise: WorkoutEntryExerciseSummary;

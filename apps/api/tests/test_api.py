@@ -383,6 +383,83 @@ def test_local_video_upload_ai_review_pipeline(tmp_path: Path, monkeypatch):
         assert len(client.get("/api/exercises").json()["data"]) == 3
         assert len(client.get("/api/exercises?category=activation").json()["data"]) == 1
 
+        # Restore rejected d1 -> reverts draft to pending and parent import to ready_for_review
+        restored = client.post(f"/api/imports/drafts/{d1['id']}/restore")
+        assert restored.status_code == 200
+        assert restored.json()["data"]["reviewStatus"] == "pending"
+        assert restored.json()["data"]["matchedExerciseId"] is not None
+        assert client.get(f"/api/imports/{import_id}").json()["data"]["status"] == "ready_for_review"
+
+        # Approved d2 cannot be restored
+        assert client.post(f"/api/imports/drafts/{d2['id']}/restore").status_code == 400
+
+        # Manually add a missing draft on the same import -> auto-slices clip and sets status ready_for_review
+        manual_res = client.post(
+            f"/api/imports/{import_id}/drafts",
+            json={
+                "name": "直臂下压",
+                "category": "strength",
+                "muscleGroup": "back",
+                "equipment": "龙门架",
+                "metricType": "weighted_reps",
+                "cues": ["肘微屈", "下压到底"],
+                "commonMistakes": ["借力俯身"],
+                "notes": "补录漏掉的动作",
+                "startSec": 0.2,
+                "endSec": 1.2,
+            },
+        )
+        assert manual_res.status_code == 201
+        manual_draft = manual_res.json()["data"]
+        assert manual_draft["name"] == "直臂下压"
+        assert manual_draft["reviewStatus"] == "pending"
+        assert manual_draft["clipUrl"] is not None
+        assert client.get(manual_draft["clipUrl"], headers={"Range": "bytes=0-15"}).status_code == 206
+
+        # Approve the manually added draft
+        manual_app = client.post(f"/api/imports/drafts/{manual_draft['id']}/approve")
+        assert manual_app.status_code == 201
+        assert manual_app.json()["data"]["exercise"]["name"] == "直臂下压"
+        assert manual_app.json()["data"]["exercise"]["hasVideo"] is True
+
+        # Test POST /api/imports/{import_id}/analyze-range
+        def fake_analyze_range(
+            transcript_segments,
+            *,
+            title,
+            duration_sec,
+            start_sec,
+            end_sec,
+            hint_name,
+            settings,
+        ):
+            assert len(transcript_segments) == 2
+            assert start_sec == 0.0
+            assert end_sec == 1.0
+            return {
+                "name": hint_name or "高位下拉",
+                "category": "strength",
+                "muscleGroup": "back",
+                "equipment": "龙门架",
+                "metricType": "weighted_reps",
+                "cues": ["沉肩启动", "拉至锁骨上方"],
+                "commonMistakes": ["耸肩借力"],
+                "notes": "AI 补全要点",
+            }
+
+        monkeypatch.setattr(
+            "app.modules.imports.router.analyze_range_to_single_exercise",
+            fake_analyze_range,
+        )
+        range_res = client.post(
+            f"/api/imports/{import_id}/analyze-range",
+            json={"startSec": 0.0, "endSec": 1.0, "hintName": ""},
+        )
+        assert range_res.status_code == 200
+        range_data = range_res.json()["data"]
+        assert range_data["name"] == "高位下拉"
+        assert range_data["cues"] == ["沉肩启动", "拉至锁骨上方"]
+
 
 def test_pure_text_llm_payload_contains_only_timeline_text(tmp_path: Path, monkeypatch):
     from app.modules.imports.analyzer import analyze_transcript_to_drafts
@@ -719,10 +796,10 @@ def test_training_plans_and_timed_workout_lifecycle(tmp_path: Path, monkeypatch)
                 "name": "推胸分化 A",
                 "description": "热身激活+卧推+拉伸",
                 "items": [
-                    {"exerciseId": warmup_ex["id"], "targetSets": 1},
-                    {"exerciseId": act_ex["id"], "targetSets": 2},
-                    {"exerciseId": bench_ex["id"], "targetSets": 3},
-                    {"exerciseId": stretch_ex["id"], "targetSets": 1},
+                    {"exerciseId": warmup_ex["id"], "targetSets": 1, "targetDurationSec": 45},
+                    {"exerciseId": act_ex["id"], "targetSets": 2, "targetWeightKg": 0, "targetReps": 15},
+                    {"exerciseId": bench_ex["id"], "targetSets": 3, "targetWeightKg": 50, "targetReps": 12},
+                    {"exerciseId": stretch_ex["id"], "targetSets": 1, "targetDurationSec": 90},
                 ],
             },
         )
@@ -742,6 +819,15 @@ def test_training_plans_and_timed_workout_lifecycle(tmp_path: Path, monkeypatch)
             json={"name": "拉背分化 B", "items": [{"exerciseId": act_ex["id"], "targetSets": 2}]},
         ).json()["data"]
         assert plan_b["sortOrder"] == 2
+
+        # Append exercise to existing plan via POST /api/plans/{id}/items
+        added_to_b = client.post(
+            f"/api/plans/{plan_b['id']}/items",
+            json={"exerciseId": stretch_ex["id"], "targetSets": 2},
+        )
+        assert added_to_b.status_code == 201
+        assert added_to_b.json()["data"]["itemCount"] == 2
+        assert added_to_b.json()["data"]["items"][1]["exerciseId"] == stretch_ex["id"]
 
         reordered = client.patch(
             "/api/plans/reorder",
@@ -771,6 +857,12 @@ def test_training_plans_and_timed_workout_lifecycle(tmp_path: Path, monkeypatch)
         assert len(bench_entry["sets"]) == 3
         assert bench_entry["lastRecord"]["weightKg"] == 65.0
         assert all(s["weightKg"] == 65.0 and s["reps"] == 8 and not s["completed"] for s in bench_entry["sets"])
+
+        # Verify plan target metrics apply for exercises without completed history (warmup 45s, act 15 reps)
+        warmup_entry = next(e for e in sess["entries"] if e["exerciseId"] == warmup_ex["id"])
+        assert warmup_entry["sets"][0]["durationSec"] == 45
+        act_entry = next(e for e in sess["entries"] if e["exerciseId"] == act_ex["id"])
+        assert all(s["reps"] == 15 for s in act_entry["sets"])
 
         # Card batch update: change weight to 70kg, targetSets to 4, then click card to complete
         patched_entry = client.patch(
@@ -817,11 +909,16 @@ def test_training_plans_and_timed_workout_lifecycle(tmp_path: Path, monkeypatch)
         assert finished_again["status"] == "completed"
         assert finished_again["durationSec"] == 165
 
-        # Session history summary includes the session
+        # Session history summary includes the session and supports ?month=YYYY-MM filter
         history = client.get("/api/workouts/sessions").json()["data"]
         match = next(h for h in history if h["id"] == sess["id"])
         assert match["durationSec"] == 165
         assert match["completedSets"] == 2
         assert match["totalVolumeKg"] == 2 * 70.0 * 8
+
+        dec_sessions = client.get("/api/workouts/sessions?month=2026-12").json()["data"]
+        assert any(s["id"] == sess["id"] for s in dec_sessions)
+        nov_sessions = client.get("/api/workouts/sessions?month=2026-11").json()["data"]
+        assert nov_sessions == []
 
 

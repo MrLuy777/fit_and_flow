@@ -10,7 +10,11 @@ from app.schemas.common import ok_response
 
 class PlanItemInput(BaseModel):
     exerciseId: int
-    targetSets: int = Field(default=3, ge=1, le=30)
+    targetSets: Optional[int] = Field(default=None, ge=1, le=30)
+    targetWeightKg: Optional[float] = Field(default=None, ge=0)
+    targetReps: Optional[int] = Field(default=None, ge=0)
+    targetDurationSec: Optional[int] = Field(default=None, ge=0)
+    targetDistanceM: Optional[float] = Field(default=None, ge=0)
     notes: str = Field(default="", max_length=500)
 
 
@@ -62,6 +66,10 @@ def _serialize_plan(db: sqlite3.Connection, plan_row: sqlite3.Row) -> dict[str, 
             wpi.exercise_id,
             wpi.sort_order,
             wpi.target_sets,
+            wpi.target_weight_kg,
+            wpi.target_reps,
+            wpi.target_duration_sec,
+            wpi.target_distance_m,
             wpi.notes,
             ex.name AS ex_name,
             ex.category AS ex_category,
@@ -110,6 +118,18 @@ def _serialize_plan(db: sqlite3.Connection, plan_row: sqlite3.Row) -> dict[str, 
                 "exerciseId": r["exercise_id"],
                 "sortOrder": r["sort_order"],
                 "targetSets": int(r["target_sets"]),
+                "targetWeightKg": float(r["target_weight_kg"])
+                if r["target_weight_kg"] is not None
+                else None,
+                "targetReps": int(r["target_reps"])
+                if r["target_reps"] is not None
+                else None,
+                "targetDurationSec": int(r["target_duration_sec"])
+                if r["target_duration_sec"] is not None
+                else None,
+                "targetDistanceM": float(r["target_distance_m"])
+                if r["target_distance_m"] is not None
+                else None,
                 "notes": r["notes"] or "",
                 "lastRecord": (
                     {
@@ -161,18 +181,43 @@ def _serialize_plan(db: sqlite3.Connection, plan_row: sqlite3.Row) -> dict[str, 
     }
 
 
+def _default_target_sets(category: str) -> int:
+    if category == "strength":
+        return 3
+    if category == "activation":
+        return 2
+    return 1
+
+
 def _insert_plan_items(
     db: sqlite3.Connection, plan_id: int, items: list[PlanItemInput]
 ) -> None:
     for idx, item in enumerate(items, start=1):
+        target_sets = item.targetSets
+        if target_sets is None:
+            ex = db.execute(
+                "SELECT category FROM exercises WHERE id = ?", (item.exerciseId,)
+            ).fetchone()
+            target_sets = _default_target_sets(ex["category"] if ex else "strength")
         db.execute(
             """
             INSERT INTO workout_plan_items (
-                user_id, plan_id, exercise_id, sort_order, target_sets, notes
+                user_id, plan_id, exercise_id, sort_order, target_sets,
+                target_weight_kg, target_reps, target_duration_sec, target_distance_m, notes
             )
-            VALUES (1, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (plan_id, item.exerciseId, idx, item.targetSets, item.notes.strip()),
+            (
+                plan_id,
+                item.exerciseId,
+                idx,
+                target_sets,
+                item.targetWeightKg,
+                item.targetReps,
+                item.targetDurationSec,
+                item.targetDistanceM,
+                item.notes.strip(),
+            ),
         )
 
 
@@ -324,6 +369,69 @@ def update_plan(
         ).fetchone()
 
     return ok_response(_serialize_plan(db, updated))
+
+
+@router.post("/{plan_id}/items", status_code=status.HTTP_201_CREATED)
+def add_item_to_plan(
+    plan_id: int,
+    payload: PlanItemInput,
+    db: sqlite3.Connection = Depends(_get_db),
+):
+    plan_row = db.execute(
+        "SELECT * FROM workout_plans WHERE id = ? AND user_id = 1",
+        (plan_id,),
+    ).fetchone()
+    if not plan_row:
+        raise HTTPException(status_code=404, detail="训练计划不存在")
+
+    ex_row = db.execute(
+        "SELECT id, category FROM exercises WHERE id = ? AND user_id = 1 AND is_archived = 0",
+        (payload.exerciseId,),
+    ).fetchone()
+    if not ex_row:
+        raise HTTPException(status_code=404, detail="动作不存在或已归档")
+
+    target_sets = (
+        payload.targetSets
+        if payload.targetSets is not None
+        else _default_target_sets(ex_row["category"])
+    )
+
+    with db:
+        max_row = db.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) AS m FROM workout_plan_items WHERE plan_id = ?",
+            (plan_id,),
+        ).fetchone()
+        next_order = int(max_row["m"]) + 1
+        db.execute(
+            """
+            INSERT INTO workout_plan_items (
+                user_id, plan_id, exercise_id, sort_order, target_sets,
+                target_weight_kg, target_reps, target_duration_sec, target_distance_m, notes
+            )
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                plan_id,
+                ex_row["id"],
+                next_order,
+                target_sets,
+                payload.targetWeightKg,
+                payload.targetReps,
+                payload.targetDurationSec,
+                payload.targetDistanceM,
+                payload.notes.strip(),
+            ),
+        )
+        db.execute(
+            "UPDATE workout_plans SET updated_at = datetime('now') WHERE id = ?",
+            (plan_id,),
+        )
+        refreshed = db.execute(
+            "SELECT * FROM workout_plans WHERE id = ?", (plan_id,)
+        ).fetchone()
+
+    return ok_response(_serialize_plan(db, refreshed))
 
 
 @router.delete("/{plan_id}")

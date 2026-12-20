@@ -1,18 +1,18 @@
 import {
   BookOpen,
+  CalendarDays,
   CheckSquare,
   ClipboardList,
-  Play,
   Sparkles,
   Utensils,
 } from 'lucide-vue-next';
 import type { Component } from 'vue';
 
 export type ModuleId =
-  | 'start_training'
-  | 'tasks'
   | 'training'
+  | 'stats'
   | 'exercises'
+  | 'tasks'
   | 'diet'
   | 'ai_import';
 
@@ -28,21 +28,21 @@ export interface AppModule {
 
 export const APP_MODULES: AppModule[] = [
   {
-    id: 'start_training',
-    path: '/',
-    label: '开始训练',
-    shortLabel: '开练',
-    description: '选择训练计划，按热身·激活·力量·拉伸分阶段计时并生成报告',
-    icon: Play,
-    ready: true,
-  },
-  {
     id: 'training',
     path: '/training',
     label: '训练计划',
     shortLabel: '计划',
-    description: '训练计划卡片管理、动作组合与顺序编排',
+    description: '训练计划卡片管理、动作顺序与一键开练',
     icon: ClipboardList,
+    ready: true,
+  },
+  {
+    id: 'stats',
+    path: '/stats',
+    label: '训练统计',
+    shortLabel: '统计',
+    description: '按日历查看每月训练计划打卡记录与训练报告',
+    icon: CalendarDays,
     ready: true,
   },
   {

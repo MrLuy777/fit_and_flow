@@ -12,13 +12,14 @@ import {
   ListChecks,
   Loader2,
   MessageSquareText,
+  Plus,
   RefreshCw,
   Settings,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-vue-next';
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import AiImportConfigModal from '../components/AiImportConfigModal.vue';
 import ExerciseDraftReviewCard from '../components/ExerciseDraftReviewCard.vue';
 import { formatDuration } from '../lib/fitness';
@@ -59,7 +60,59 @@ const showConfigModal = ref(false);
 const expandedTranscripts = reactive<Record<number, boolean>>({});
 const expandedLogs = reactive<Record<number, boolean>>({});
 const croppingIds = reactive<Record<number, boolean>>({});
+const addingDraftIds = reactive<Record<number, boolean>>({});
 const infoNotice = ref<string | null>(null);
+const showCompletedImports = ref(false);
+
+const SEEK_STEP_STORAGE_KEY = 'fit_and_flow_import_seek_step_sec';
+function loadInitialSeekStep(): number {
+  try {
+    const raw = window.localStorage.getItem(SEEK_STEP_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 3;
+}
+const seekStepSec = ref<number>(loadInitialSeekStep());
+
+function updateSeekStep(val: number) {
+  const clean = Number.isFinite(val) && val > 0 ? Math.min(60, Math.round(val * 10) / 10) : 3;
+  seekStepSec.value = clean;
+  try {
+    window.localStorage.setItem(SEEK_STEP_STORAGE_KEY, String(clean));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function handleVideoArrowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  const video = event.currentTarget as HTMLVideoElement | null;
+  if (!video) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const delta = event.key === 'ArrowLeft' ? -seekStepSec.value : seekStepSec.value;
+  const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+  video.currentTime = Math.min(maxDur, Math.max(0, video.currentTime + delta));
+}
+
+const activeImports = computed(() =>
+  imports.value.filter((item) => item.status !== 'completed')
+);
+const completedImports = computed(() =>
+  imports.value.filter((item) => item.status === 'completed')
+);
+const displayedImports = computed(() =>
+  showCompletedImports.value ? imports.value : activeImports.value
+);
+
+function visibleDrafts(item: VideoImportItem): ExerciseDraftItem[] {
+  return item.drafts.filter((d) => d.reviewStatus !== 'approved');
+}
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -197,6 +250,7 @@ async function handleApproveAll(item: VideoImportItem) {
     const res = await approveAllDrafts(item.id);
     const idx = imports.value.findIndex((x) => x.id === item.id);
     if (idx >= 0) imports.value[idx] = res.importItem;
+    infoNotice.value = `「${item.title || `导入视频 #${item.id}`}」已全部入库`;
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '批量入库失败';
   }
@@ -214,10 +268,24 @@ async function handleDelete(item: VideoImportItem) {
 function handleDraftUpdated(item: VideoImportItem, updatedDraft: ExerciseDraftItem) {
   const idx = item.drafts.findIndex((d) => d.id === updatedDraft.id);
   if (idx >= 0) item.drafts[idx] = updatedDraft;
+  if (updatedDraft.reviewStatus === 'approved') {
+    infoNotice.value = `「${updatedDraft.name}」已入库`;
+  } else if (updatedDraft.reviewStatus === 'pending') {
+    infoNotice.value = `「${updatedDraft.name}」已解除忽略，恢复为待审核`;
+  }
   const remaining = item.drafts.filter((d) => d.reviewStatus === 'pending').length;
   if (item.drafts.length > 0 && remaining === 0) {
     item.status = 'completed';
+  } else if (remaining > 0 && item.status === 'completed') {
+    item.status = 'ready_for_review';
   }
+}
+
+function handleDraftCreated(item: VideoImportItem, createdDraft: ExerciseDraftItem) {
+  item.drafts.push(createdDraft);
+  item.status = 'ready_for_review';
+  addingDraftIds[item.id] = false;
+  infoNotice.value = `已补录「${createdDraft.name}」草稿，可预览后通过入库`;
 }
 
 function statusBadge(status: VideoImportStatus): { text: string; cls: string } {
@@ -302,14 +370,34 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
         </p>
       </div>
 
-      <button
-        type="button"
-        @click="showConfigModal = true"
-        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition self-start"
-      >
-        <Settings class="w-4 h-4" :class="configStatus.hasAiKey ? 'text-emerald-600' : 'text-amber-500'" />
-        <span>AI 模型设置</span>
-      </button>
+      <div class="flex flex-wrap items-center gap-2 self-start">
+        <div
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200/80 text-xs text-slate-600"
+          title="设置播放器左右方向键快退/快进秒数"
+        >
+          <span class="whitespace-nowrap">←/→ 跳转</span>
+          <input
+            :value="seekStepSec"
+            @change="updateSeekStep(Number(($event.target as HTMLInputElement).value))"
+            type="number"
+            min="0.5"
+            max="60"
+            step="0.5"
+            aria-label="左右键跳转秒数"
+            class="w-12 px-1.5 py-0.5 rounded-lg bg-slate-50 border border-slate-200 text-center font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 tabular-nums"
+          />
+          <span>秒</span>
+        </div>
+
+        <button
+          type="button"
+          @click="showConfigModal = true"
+          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition"
+        >
+          <Settings class="w-4 h-4" :class="configStatus.hasAiKey ? 'text-emerald-600' : 'text-amber-500'" />
+          <span>AI 模型设置</span>
+        </button>
+      </div>
     </div>
 
     <div
@@ -435,17 +523,46 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
     </div>
 
     <div
-      v-else-if="imports.length === 0"
+      v-else-if="displayedImports.length === 0"
       class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2"
     >
       <Film class="w-7 h-7 text-slate-300 mx-auto" />
-      <p class="text-sm font-medium text-slate-600">还没有解析任务</p>
-      <p class="text-xs text-slate-400">粘贴一条 B站视频链接，或上传离线 MP4 视频开始拆解。</p>
+      <p class="text-sm font-medium text-slate-600">
+        {{ completedImports.length > 0 ? '所有导入任务均已入库完成' : '还没有解析任务' }}
+      </p>
+      <p class="text-xs text-slate-400">
+        粘贴一条 B站视频链接，或上传离线 MP4 视频开始拆解。
+      </p>
+      <button
+        v-if="completedImports.length > 0"
+        type="button"
+        @click="showCompletedImports = true"
+        class="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline pt-1"
+      >
+        查看已入库 / 已处理任务 ({{ completedImports.length }})
+      </button>
     </div>
 
     <div v-else class="space-y-5">
       <div
-        v-for="item in imports"
+        v-if="completedImports.length > 0"
+        class="flex items-center justify-end"
+      >
+        <button
+          type="button"
+          @click="showCompletedImports = !showCompletedImports"
+          class="text-xs font-medium text-slate-500 hover:text-slate-800 transition"
+        >
+          {{
+            showCompletedImports
+              ? '隐藏已全部处理任务'
+              : `查看已入库 / 已处理任务 (${completedImports.length})`
+          }}
+        </button>
+      </div>
+
+      <div
+        v-for="item in displayedImports"
         :key="item.id"
         class="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4"
       >
@@ -480,7 +597,16 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
             </div>
           </div>
 
-          <div class="flex items-center gap-1.5 shrink-0">
+          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              v-if="item.videoUrl && !isProcessingStatus(item.status)"
+              type="button"
+              @click="addingDraftIds[item.id] = !addingDraftIds[item.id]"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-xs font-medium text-emerald-700 hover:bg-emerald-100/70 transition"
+            >
+              <Plus class="w-3.5 h-3.5" />
+              <span>{{ addingDraftIds[item.id] ? '收起补录' : '手动补录动作' }}</span>
+            </button>
             <button
               v-if="item.videoUrl && !isProcessingStatus(item.status)"
               type="button"
@@ -633,7 +759,7 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
 
         <!-- Original Video Preview (shown if no drafts yet) -->
         <div
-          v-if="item.videoUrl && item.drafts.length === 0"
+          v-if="item.videoUrl && item.drafts.length === 0 && !addingDraftIds[item.id]"
           class="flex justify-center rounded-xl bg-slate-100/80 p-1.5"
         >
           <video
@@ -643,36 +769,69 @@ function getPipelineSteps(item: VideoImportItem): Array<{ label: string; state: 
             controls
             playsinline
             preload="metadata"
+            @keydown.capture="handleVideoArrowKeydown"
             class="w-full max-h-[65vh] sm:max-h-[560px] rounded-lg bg-black shadow-xs"
           ></video>
         </div>
 
-        <!-- Generated Exercise Drafts for Human Review -->
-        <div v-if="item.drafts.length > 0" class="space-y-3 pt-1 border-t border-slate-100">
+        <!-- Generated Exercise Drafts & Manual Draft Addition -->
+        <div
+          v-if="visibleDrafts(item).length > 0 || addingDraftIds[item.id]"
+          class="space-y-3 pt-1 border-t border-slate-100"
+        >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="text-xs sm:text-sm font-semibold text-slate-800">
               AI 拆解出 {{ item.drafts.length }} 个动作（待审核
-              {{ item.drafts.filter((d) => d.reviewStatus === 'pending').length }} 个）
+              {{ item.drafts.filter((d) => d.reviewStatus === 'pending').length }} 个，已入库
+              {{ item.drafts.filter((d) => d.reviewStatus === 'approved').length }} 个）
             </div>
 
-            <button
-              v-if="item.drafts.some((d) => d.reviewStatus === 'pending')"
-              type="button"
-              @click="handleApproveAll(item)"
-              class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 transition"
-            >
-              <CheckCheck class="w-4 h-4" />
-              <span>剩余全部通过入库</span>
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                v-if="item.videoUrl && !isProcessingStatus(item.status) && !addingDraftIds[item.id]"
+                type="button"
+                @click="addingDraftIds[item.id] = true"
+                class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-emerald-700 text-xs font-medium hover:bg-emerald-100/70 transition"
+              >
+                <Plus class="w-3.5 h-3.5" />
+                <span>手动补录动作</span>
+              </button>
+
+              <button
+                v-if="item.drafts.some((d) => d.reviewStatus === 'pending')"
+                type="button"
+                @click="handleApproveAll(item)"
+                class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 transition"
+              >
+                <CheckCheck class="w-4 h-4" />
+                <span>剩余全部通过入库</span>
+              </button>
+            </div>
           </div>
 
-          <div class="flex flex-col gap-3">
+          <ExerciseDraftReviewCard
+            v-if="addingDraftIds[item.id]"
+            :create-mode="true"
+            :import-id="item.id"
+            :source-video-url="item.videoUrl"
+            :source-duration="item.durationSec"
+            :seek-step-sec="seekStepSec"
+            :transcript="item.transcript"
+            @created="(created) => handleDraftCreated(item, created)"
+            @cancel="addingDraftIds[item.id] = false"
+            @error="(msg) => { errorMessage = msg; }"
+          />
+
+          <div v-if="visibleDrafts(item).length > 0" class="flex flex-col gap-3">
             <ExerciseDraftReviewCard
-              v-for="draft in item.drafts"
+              v-for="draft in visibleDrafts(item)"
               :key="draft.id"
               :draft="draft"
+              :import-id="item.id"
               :source-video-url="item.videoUrl"
               :source-duration="item.durationSec"
+              :seek-step-sec="seekStepSec"
+              :transcript="item.transcript"
               @updated="(updated) => handleDraftUpdated(item, updated)"
               @error="(msg) => { errorMessage = msg; }"
             />

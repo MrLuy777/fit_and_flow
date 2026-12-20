@@ -2,16 +2,11 @@
 import {
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  ClipboardList,
   Clock,
   ExternalLink,
   Film,
   Flame,
-  History,
   Minus,
-  Play,
   Plus,
   RotateCcw,
   Search,
@@ -20,7 +15,7 @@ import {
   Trophy,
   X,
 } from 'lucide-vue-next';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { apiRequest } from '../lib/api';
 import {
@@ -40,31 +35,24 @@ import type {
   ExerciseCategory,
   ExerciseItem,
   WorkoutEntryItem,
-  WorkoutPlan,
   WorkoutSession,
-  WorkoutSessionSummary,
   WorkoutSetItem,
 } from '../types/api';
 
-type ViewMode = 'idle' | 'active' | 'report';
+type ViewMode = 'loading' | 'active' | 'report';
 
 const route = useRoute();
 const router = useRouter();
 
 const loading = ref(true);
 const errorMessage = ref<string | null>(null);
-const plans = ref<WorkoutPlan[]>([]);
-const recentSessions = ref<WorkoutSessionSummary[]>([]);
 
 const activeSession = ref<WorkoutSession | null>(null);
 const reportSession = ref<WorkoutSession | null>(null);
-const viewMode = ref<ViewMode>('idle');
+const viewMode = ref<ViewMode>('loading');
 
-// Phase filter in active workout
-const activePhaseFilter = ref<'all' | ExerciseCategory>('all');
-// Expanded per-set breakdown map
-const expandedEntryIds = ref<Record<number, boolean>>({});
-// Notes saving indicator
+// 4-phase tab in active workout
+const activePhaseFilter = ref<ExerciseCategory>('warmup');
 const savingNotes = ref(false);
 const notesSavedHint = ref(false);
 
@@ -82,6 +70,15 @@ const pickerCategory = ref<'all' | ExerciseCategory>('all');
 
 // Inline video modal
 const previewVideo = ref<{ name: string; url: string } | null>(null);
+
+function pickInitialPhase(sess: WorkoutSession): ExerciseCategory {
+  for (const cat of EXERCISE_CATEGORIES) {
+    if (sess.entries.some((e) => e.exercise.category === cat)) {
+      return cat;
+    }
+  }
+  return 'warmup';
+}
 
 function syncClockOffset(sess: WorkoutSession) {
   if (sess.serverNowEpoch) {
@@ -122,39 +119,55 @@ function stopTimerLoop() {
 
 onUnmounted(stopTimerLoop);
 
-async function loadInitialState() {
+async function loadState() {
   loading.value = true;
   errorMessage.value = null;
   try {
-    const [active, planList, historyList] = await Promise.all([
-      apiRequest<WorkoutSession | null>('/api/workouts/active'),
-      apiRequest<WorkoutPlan[]>('/api/plans'),
-      apiRequest<WorkoutSessionSummary[]>('/api/workouts/sessions?limit=10'),
-    ]);
-    plans.value = planList;
-    recentSessions.value = historyList;
+    const sessionIdParam = route.query.sessionId;
+    if (sessionIdParam) {
+      const sid = Number(sessionIdParam);
+      if (!Number.isNaN(sid) && sid > 0) {
+        const loaded = await apiRequest<WorkoutSession>(`/api/workouts/sessions/${sid}`);
+        if (loaded.status === 'in_progress') {
+          activeSession.value = loaded;
+          reportSession.value = null;
+          activePhaseFilter.value = pickInitialPhase(loaded);
+          viewMode.value = 'active';
+          syncClockOffset(loaded);
+          startTimerLoop();
+        } else {
+          stopTimerLoop();
+          activeSession.value = null;
+          reportSession.value = loaded;
+          viewMode.value = 'report';
+        }
+        return;
+      }
+    }
 
+    const active = await apiRequest<WorkoutSession | null>('/api/workouts/active');
     const startPlanIdParam = route.query.startPlanId;
+
     if (startPlanIdParam && !active) {
       const pid = Number(startPlanIdParam);
-      router.replace({ query: {} });
+      router.replace({ path: '/workout', query: {} });
       if (!Number.isNaN(pid) && pid > 0) {
         await startSessionWithPlan(pid);
         return;
       }
     } else if (startPlanIdParam) {
-      router.replace({ query: {} });
+      router.replace({ path: '/workout', query: {} });
     }
 
     if (active) {
       activeSession.value = active;
+      reportSession.value = null;
+      activePhaseFilter.value = pickInitialPhase(active);
       viewMode.value = 'active';
       syncClockOffset(active);
       startTimerLoop();
     } else {
-      activeSession.value = null;
-      viewMode.value = 'idle';
-      stopTimerLoop();
+      router.replace('/training');
     }
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '加载训练状态失败';
@@ -163,29 +176,31 @@ async function loadInitialState() {
   }
 }
 
-onMounted(loadInitialState);
-
-async function startSessionWithPlan(planId: number | null) {
-  errorMessage.value = null;
-  try {
-    const created = await apiRequest<WorkoutSession>('/api/workouts/sessions/start', {
-      method: 'POST',
-      body: JSON.stringify({
-        planId,
-        sessionDate: getLocalTodayDate(),
-        title: planId === null ? '自由训练' : undefined,
-      }),
-    });
-    activeSession.value = created;
-    reportSession.value = null;
-    activePhaseFilter.value = 'all';
-    expandedEntryIds.value = {};
-    viewMode.value = 'active';
-    syncClockOffset(created);
-    startTimerLoop();
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '开始训练失败';
+onMounted(loadState);
+watch(
+  () => route.query.sessionId,
+  (nextVal, prevVal) => {
+    if (nextVal !== prevVal && route.path === '/workout') {
+      loadState();
+    }
   }
+);
+
+async function startSessionWithPlan(planId: number) {
+  errorMessage.value = null;
+  const created = await apiRequest<WorkoutSession>('/api/workouts/sessions/start', {
+    method: 'POST',
+    body: JSON.stringify({
+      planId,
+      sessionDate: getLocalTodayDate(),
+    }),
+  });
+  activeSession.value = created;
+  reportSession.value = null;
+  activePhaseFilter.value = pickInitialPhase(created);
+  viewMode.value = 'active';
+  syncClockOffset(created);
+  startTimerLoop();
 }
 
 async function handleFinishWorkout() {
@@ -200,9 +215,6 @@ async function handleFinishWorkout() {
     activeSession.value = null;
     reportSession.value = finished;
     viewMode.value = 'report';
-    recentSessions.value = await apiRequest<WorkoutSessionSummary[]>(
-      '/api/workouts/sessions?limit=10'
-    );
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '结束训练失败';
   }
@@ -218,6 +230,7 @@ async function handleResumeWorkout() {
     );
     activeSession.value = resumed;
     reportSession.value = null;
+    activePhaseFilter.value = pickInitialPhase(resumed);
     viewMode.value = 'active';
     syncClockOffset(resumed);
     startTimerLoop();
@@ -235,46 +248,12 @@ async function handleDiscardActiveWorkout() {
     });
     stopTimerLoop();
     activeSession.value = null;
-    viewMode.value = 'idle';
-    recentSessions.value = await apiRequest<WorkoutSessionSummary[]>(
-      '/api/workouts/sessions?limit=10'
-    );
+    router.push('/training');
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '删除训练记录失败';
   }
 }
 
-async function openHistoryReport(sessionId: number) {
-  errorMessage.value = null;
-  try {
-    const loaded = await apiRequest<WorkoutSession>(`/api/workouts/sessions/${sessionId}`);
-    if (loaded.status === 'in_progress') {
-      activeSession.value = loaded;
-      viewMode.value = 'active';
-      syncClockOffset(loaded);
-      startTimerLoop();
-    } else {
-      reportSession.value = loaded;
-      viewMode.value = 'report';
-    }
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '加载训练报告失败';
-  }
-}
-
-async function returnToIdle() {
-  reportSession.value = null;
-  viewMode.value = 'idle';
-  try {
-    recentSessions.value = await apiRequest<WorkoutSessionSummary[]>(
-      '/api/workouts/sessions?limit=10'
-    );
-  } catch {
-    // ignore refresh error
-  }
-}
-
-// Entry / Card helpers
 function isEntryCompleted(entry: WorkoutEntryItem): boolean {
   return entry.sets.length > 0 && entry.sets.every((s) => s.completed);
 }
@@ -287,18 +266,6 @@ function entryHasPr(entry: WorkoutEntryItem): boolean {
 
 function primarySet(entry: WorkoutEntryItem): WorkoutSetItem | null {
   return entry.sets[0] ?? null;
-}
-
-function hasMixedSetValues(entry: WorkoutEntryItem): boolean {
-  if (entry.sets.length <= 1) return false;
-  const first = entry.sets[0];
-  return entry.sets.some(
-    (s) =>
-      s.weightKg !== first.weightKg ||
-      s.reps !== first.reps ||
-      s.durationSec !== first.durationSec ||
-      s.distanceM !== first.distanceM
-  );
 }
 
 function replaceEntryInSession(sess: WorkoutSession, updated: WorkoutEntryItem) {
@@ -373,69 +340,12 @@ async function handleDeleteEntry(entryId: number) {
   }
 }
 
-// Per-set controls inside expanded panel
-async function saveSingleSet(entry: WorkoutEntryItem, setItem: WorkoutSetItem) {
-  if (!activeSession.value) return;
-  try {
-    const updated = await apiRequest<WorkoutSetItem>(`/api/workouts/sets/${setItem.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        weightKg: setItem.weightKg,
-        reps: setItem.reps,
-        durationSec: setItem.durationSec,
-        distanceM: setItem.distanceM,
-        completed: setItem.completed,
-      }),
-    });
-    Object.assign(setItem, updated);
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '保存组数据失败';
-  }
-}
-
-async function toggleSingleSetCompleted(entry: WorkoutEntryItem, setItem: WorkoutSetItem) {
-  setItem.completed = !setItem.completed;
-  await saveSingleSet(entry, setItem);
-}
-
-async function handleAddSingleSet(entry: WorkoutEntryItem) {
-  try {
-    const created = await apiRequest<WorkoutSetItem>(
-      `/api/workouts/entries/${entry.id}/sets`,
-      { method: 'POST' }
-    );
-    entry.sets.push(created);
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '添加组失败';
-  }
-}
-
-async function handleDeleteSingleSet(entry: WorkoutEntryItem, setId: number) {
-  if (!activeSession.value) return;
-  try {
-    const res = await apiRequest<{ deleted: boolean; entryDeleted: boolean }>(
-      `/api/workouts/sets/${setId}`,
-      { method: 'DELETE' }
-    );
-    entry.sets = entry.sets.filter((s) => s.id !== setId);
-    if (res.entryDeleted || entry.sets.length === 0) {
-      activeSession.value.entries = activeSession.value.entries.filter((e) => e.id !== entry.id);
-    }
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '删除组失败';
-  }
-}
-
-// Phase grouping & stats
 function entriesByPhase(sess: WorkoutSession | null, category: ExerciseCategory): WorkoutEntryItem[] {
   if (!sess) return [];
   return sess.entries.filter((e) => e.exercise.category === category);
 }
 
-const visiblePhases = computed<ExerciseCategory[]>(() => {
-  if (activePhaseFilter.value === 'all') return EXERCISE_CATEGORIES;
-  return [activePhaseFilter.value];
-});
+const visiblePhases = computed<ExerciseCategory[]>(() => [activePhaseFilter.value]);
 
 function phaseStats(sess: WorkoutSession | null, category: ExerciseCategory) {
   const list = entriesByPhase(sess, category);
@@ -476,18 +386,17 @@ function computeSessionMetrics(sess: WorkoutSession | null) {
       completedSets: 0,
       totalVolumeKg: 0,
       newPrCount: 0,
-      prExercises: [] as WorkoutEntryItem[],
     };
   }
   let completedEntries = 0;
   let totalSets = 0;
   let completedSets = 0;
   let totalVolumeKg = 0;
-  const prExercises: WorkoutEntryItem[] = [];
+  let newPrCount = 0;
 
   for (const e of sess.entries) {
     if (isEntryCompleted(e)) completedEntries += 1;
-    if (entryHasPr(e)) prExercises.push(e);
+    if (entryHasPr(e)) newPrCount += 1;
     for (const s of e.sets) {
       totalSets += 1;
       if (s.completed) {
@@ -503,15 +412,13 @@ function computeSessionMetrics(sess: WorkoutSession | null) {
     totalSets,
     completedSets,
     totalVolumeKg: Math.round(totalVolumeKg * 10) / 10,
-    newPrCount: prExercises.length,
-    prExercises,
+    newPrCount,
   };
 }
 
 const activeMetrics = computed(() => computeSessionMetrics(activeSession.value));
 const reportMetrics = computed(() => computeSessionMetrics(reportSession.value));
 
-// Add Exercise Picker during active workout
 async function openPicker(defaultCategory: 'all' | ExerciseCategory = 'all') {
   pickerCategory.value = defaultCategory;
   pickerSearch.value = '';
@@ -557,6 +464,7 @@ async function handleAddExerciseToActive(ex: ExerciseItem) {
       }),
     });
     activeSession.value = updated;
+    activePhaseFilter.value = ex.category;
     showPickerModal.value = false;
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '添加动作失败';
@@ -612,7 +520,6 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
 
 <template>
   <div class="space-y-6">
-    <!-- Error Banner -->
     <div
       v-if="errorMessage"
       class="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm"
@@ -627,168 +534,7 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
       正在加载训练状态...
     </div>
 
-    <!-- ================================================================ -->
-    <!-- MODE A: IDLE / CHOOSE PLAN TO START                              -->
-    <!-- ================================================================ -->
-    <template v-else-if="viewMode === 'idle'">
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 class="text-2xl font-bold tracking-tight text-slate-900">开始训练</h1>
-          <p class="text-sm text-slate-500 mt-1">
-            选择训练计划开启计时，按热身、激活、力量、拉伸分阶段打卡并生成训练报告。
-          </p>
-        </div>
-
-        <div class="flex items-center gap-2 self-start">
-          <RouterLink
-            to="/training"
-            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition"
-          >
-            <ClipboardList class="w-4 h-4 text-emerald-600" />
-            管理训练计划
-          </RouterLink>
-          <button
-            type="button"
-            @click="startSessionWithPlan(null)"
-            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium hover:bg-slate-800 transition"
-          >
-            <Play class="w-3.5 h-3.5" />
-            自由训练
-          </button>
-        </div>
-      </div>
-
-      <!-- Plan Selector Cards -->
-      <div class="space-y-3">
-        <h2 class="text-sm font-semibold text-slate-700">选择训练计划</h2>
-
-        <div
-          v-if="plans.length === 0"
-          class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-3"
-        >
-          <p class="text-sm text-slate-600 font-medium">还没有预设训练计划</p>
-          <p class="text-xs text-slate-400">
-            你可以先去「训练计划」创建带顺序的计划卡片，或直接点击「自由训练」开始计时。
-          </p>
-          <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            <RouterLink
-              to="/training"
-              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 transition"
-            >
-              <Plus class="w-4 h-4" />
-              去创建训练计划
-            </RouterLink>
-            <button
-              type="button"
-              @click="startSessionWithPlan(null)"
-              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition"
-            >
-              <Play class="w-4 h-4" />
-              直接自由训练
-            </button>
-          </div>
-        </div>
-
-        <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          <div
-            v-for="(plan, idx) in plans"
-            :key="plan.id"
-            class="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col justify-between gap-4 hover:border-emerald-300 transition shadow-2xs"
-          >
-            <div class="space-y-2.5">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold tabular-nums"
-                    >
-                      #{{ idx + 1 }}
-                    </span>
-                    <h3 class="font-bold text-base text-slate-900 truncate">
-                      {{ plan.name }}
-                    </h3>
-                  </div>
-                  <p v-if="plan.description" class="text-xs text-slate-500 mt-1">
-                    {{ plan.description }}
-                  </p>
-                </div>
-                <span class="text-xs text-slate-400 shrink-0">{{ plan.itemCount }} 个动作</span>
-              </div>
-
-              <!-- 4 Phase Counts -->
-              <div class="flex flex-wrap gap-1.5">
-                <template v-for="cat in EXERCISE_CATEGORIES" :key="cat">
-                  <span
-                    v-if="plan.categoryCounts[cat] > 0"
-                    class="px-2 py-0.5 rounded-md text-[11px] font-medium"
-                    :class="EXERCISE_CATEGORY_BADGE_CLASSES[cat]"
-                  >
-                    {{ EXERCISE_CATEGORY_LABELS[cat] }} {{ plan.categoryCounts[cat] }}
-                  </span>
-                </template>
-              </div>
-
-              <!-- Exercise preview -->
-              <div v-if="plan.items.length > 0" class="text-xs text-slate-500 line-clamp-2">
-                {{ plan.items.map((i) => `${i.exercise.name}(${i.targetSets}组)`).join(' · ') }}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              @click="startSessionWithPlan(plan.id)"
-              class="w-full py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 transition flex items-center justify-center gap-1.5"
-            >
-              <Play class="w-4 h-4" />
-              开始训练
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Recent Workout Reports -->
-      <div v-if="recentSessions.length > 0" class="space-y-3">
-        <div class="flex items-center gap-2 text-sm font-semibold text-slate-700">
-          <History class="w-4 h-4 text-slate-400" />
-          <span>最近训练记录</span>
-        </div>
-
-        <div class="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100">
-          <button
-            v-for="item in recentSessions"
-            :key="item.id"
-            type="button"
-            @click="openHistoryReport(item.id)"
-            class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition"
-          >
-            <div class="min-w-0 space-y-0.5">
-              <div class="flex items-center gap-2">
-                <span class="font-semibold text-sm text-slate-900 truncate">{{ item.title }}</span>
-                <span class="text-xs text-slate-400">{{ item.sessionDate }}</span>
-              </div>
-              <div class="text-xs text-slate-500">
-                完成 {{ item.completedEntryCount }}/{{ item.entryCount }} 动作 ·
-                {{ item.completedSets }}/{{ item.totalSets }} 组 ·
-                容量 {{ item.totalVolumeKg.toLocaleString() }} kg
-              </div>
-            </div>
-
-            <div class="flex items-center gap-2 shrink-0">
-              <span
-                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium tabular-nums"
-              >
-                <Clock class="w-3.5 h-3.5 text-emerald-600" />
-                {{ formatDuration(item.durationSec) }}
-              </span>
-            </div>
-          </button>
-        </div>
-      </div>
-    </template>
-
-    <!-- ================================================================ -->
-    <!-- MODE B: ACTIVE WORKOUT WITH LIVE TIMER & 4-PHASE MANAGEMENT      -->
-    <!-- ================================================================ -->
+    <!-- ACTIVE WORKOUT -->
     <template v-else-if="viewMode === 'active' && activeSession">
       <!-- Sticky Top Timer & Finish Bar -->
       <div
@@ -846,70 +592,66 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
         </div>
 
         <!-- 4-Phase Navigator Pills -->
-        <div class="flex gap-2 overflow-x-auto pb-0.5 pt-1 border-t border-slate-100">
-          <button
-            type="button"
-            @click="activePhaseFilter = 'all'"
-            class="px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition"
-            :class="
-              activePhaseFilter === 'all'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-            "
-          >
-            全部阶段 ({{ activeMetrics.completedEntries }}/{{ activeMetrics.totalEntries }})
-          </button>
-
+        <div class="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100">
           <button
             v-for="cat in EXERCISE_CATEGORIES"
             :key="cat"
             type="button"
             @click="activePhaseFilter = cat"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition"
+            class="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition border"
             :class="
               activePhaseFilter === cat
-                ? 'bg-emerald-600 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                : `${EXERCISE_CATEGORY_BADGE_CLASSES[cat]} border-transparent hover:brightness-95`
             "
           >
             <span>{{ EXERCISE_CATEGORY_LABELS[cat] }}</span>
-            <span class="tabular-nums opacity-85">
+            <span
+              class="px-1.5 py-0.5 rounded-md text-xs tabular-nums"
+              :class="
+                activePhaseFilter === cat
+                  ? 'bg-white/20 text-white'
+                  : 'bg-white/70 text-slate-700'
+              "
+            >
               {{ phaseStats(activeSession, cat).completedEntries }}/{{
                 phaseStats(activeSession, cat).totalEntries
               }}
             </span>
-            <Check v-if="phaseStats(activeSession, cat).allDone" class="w-3.5 h-3.5" />
+            <Check v-if="phaseStats(activeSession, cat).allDone" class="w-4 h-4 shrink-0" />
           </button>
         </div>
       </div>
 
-      <!-- Phase Sections: 热身 / 激活 / 力量 / 拉伸 -->
-      <div class="space-y-5">
-        <section
-          v-for="cat in visiblePhases"
-          :key="cat"
-          class="space-y-3"
-        >
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
+      <!-- Phase Section -->
+      <div class="space-y-6">
+        <section v-for="cat in visiblePhases" :key="cat" class="space-y-3">
+          <div
+            class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80"
+          >
+            <div class="flex items-center gap-3">
               <span
-                class="px-2.5 py-1 rounded-lg text-xs font-bold"
+                class="px-4 py-1.5 rounded-xl text-base sm:text-lg font-extrabold tracking-tight shadow-2xs"
                 :class="EXERCISE_CATEGORY_BADGE_CLASSES[cat]"
               >
                 {{ EXERCISE_CATEGORY_LABELS[cat] }}
               </span>
-              <span class="text-xs text-slate-500">
-                已完成 {{ phaseStats(activeSession, cat).completedEntries }} /
-                {{ phaseStats(activeSession, cat).totalEntries }} 动作
+              <span class="text-xs sm:text-sm font-medium text-slate-500">
+                已完成
+                <strong class="text-slate-800 tabular-nums">
+                  {{ phaseStats(activeSession, cat).completedEntries }} /
+                  {{ phaseStats(activeSession, cat).totalEntries }}
+                </strong>
+                动作
               </span>
             </div>
 
             <button
               type="button"
               @click="openPicker(cat)"
-              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200/80 text-xs font-medium text-slate-600 hover:text-emerald-700 hover:border-emerald-300 transition"
+              class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-slate-200/80 text-xs sm:text-sm font-medium text-slate-700 hover:text-emerald-700 hover:border-emerald-300 transition"
             >
-              <Plus class="w-3.5 h-3.5" />
+              <Plus class="w-4 h-4" />
               添加{{ EXERCISE_CATEGORY_LABELS[cat] }}动作
             </button>
           </div>
@@ -993,7 +735,7 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                   </div>
                 </div>
 
-                <!-- Card Auxiliary Actions (@click.stop so they don't toggle completion) -->
+                <!-- Card Auxiliary Actions -->
                 <div class="flex items-center gap-1 shrink-0" @click.stop>
                   <button
                     v-if="entry.exercise.hasVideo && entry.exercise.videoUrl"
@@ -1190,139 +932,6 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                     </div>
                   </div>
                 </div>
-
-                <!-- Expand per-set details button -->
-                <div class="flex items-center gap-2">
-                  <span
-                    v-if="hasMixedSetValues(entry)"
-                    class="text-[11px] px-2 py-0.5 rounded bg-amber-50 text-amber-700"
-                  >
-                    各组参数不同
-                  </span>
-                  <button
-                    type="button"
-                    @click="expandedEntryIds[entry.id] = !expandedEntryIds[entry.id]"
-                    class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/70 text-xs font-medium text-slate-600 transition"
-                  >
-                    <span>每组明细 ({{ entry.sets.length }})</span>
-                    <ChevronUp v-if="expandedEntryIds[entry.id]" class="w-3.5 h-3.5" />
-                    <ChevronDown v-else class="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <!-- Optional Expanded Per-Set Breakdown -->
-              <div
-                v-if="expandedEntryIds[entry.id]"
-                @click.stop
-                class="mt-3 pt-3 border-t border-slate-100 space-y-2 cursor-default"
-              >
-                <div
-                  v-for="(s, sIdx) in entry.sets"
-                  :key="s.id"
-                  class="grid grid-cols-12 gap-2 items-center px-2 py-1.5 rounded-xl"
-                  :class="s.completed ? 'bg-emerald-50/70' : 'bg-slate-50'"
-                >
-                  <div class="col-span-2 flex items-center gap-1.5">
-                    <span
-                      class="w-6 h-6 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 flex items-center justify-center tabular-nums"
-                    >
-                      {{ sIdx + 1 }}
-                    </span>
-                  </div>
-
-                  <template
-                    v-if="
-                      entry.exercise.metricType === 'weighted_reps' ||
-                      entry.exercise.metricType === 'bodyweight_reps'
-                    "
-                  >
-                    <div class="col-span-4">
-                      <input
-                        v-model.number="s.weightKg"
-                        @change="saveSingleSet(entry, s)"
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        class="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900"
-                      />
-                    </div>
-                    <div class="col-span-3">
-                      <input
-                        v-model.number="s.reps"
-                        @change="saveSingleSet(entry, s)"
-                        type="number"
-                        min="0"
-                        class="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900"
-                      />
-                    </div>
-                  </template>
-
-                  <template v-else-if="entry.exercise.metricType === 'duration'">
-                    <div class="col-span-7">
-                      <input
-                        v-model.number="s.durationSec"
-                        @change="saveSingleSet(entry, s)"
-                        type="number"
-                        min="0"
-                        class="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900"
-                      />
-                    </div>
-                  </template>
-
-                  <template v-else>
-                    <div class="col-span-4">
-                      <input
-                        v-model.number="s.distanceM"
-                        @change="saveSingleSet(entry, s)"
-                        type="number"
-                        step="50"
-                        min="0"
-                        class="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900"
-                      />
-                    </div>
-                    <div class="col-span-3">
-                      <input
-                        v-model.number="s.durationSec"
-                        @change="saveSingleSet(entry, s)"
-                        type="number"
-                        min="0"
-                        class="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900"
-                      />
-                    </div>
-                  </template>
-
-                  <div class="col-span-3 flex items-center justify-end gap-1">
-                    <button
-                      type="button"
-                      @click="toggleSingleSetCompleted(entry, s)"
-                      class="w-7 h-7 rounded-lg flex items-center justify-center transition"
-                      :class="
-                        s.completed
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-white border border-slate-200 text-slate-400 hover:border-emerald-400'
-                      "
-                    >
-                      <Check class="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      @click="handleDeleteSingleSet(entry, s.id)"
-                      class="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                    >
-                      <Trash2 class="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  @click="handleAddSingleSet(entry)"
-                  class="w-full py-1.5 rounded-xl border border-dashed border-slate-200 text-xs font-medium text-slate-500 hover:text-emerald-700 hover:border-emerald-300 transition flex items-center justify-center gap-1"
-                >
-                  <Plus class="w-3.5 h-3.5" />
-                  添加一组
-                </button>
               </div>
             </div>
           </div>
@@ -1330,11 +939,8 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
       </div>
     </template>
 
-    <!-- ================================================================ -->
-    <!-- MODE C: WORKOUT REPORT (WITH CONTINUE TRAINING BUTTON)           -->
-    <!-- ================================================================ -->
+    <!-- WORKOUT REPORT -->
     <template v-else-if="viewMode === 'report' && reportSession">
-      <!-- Report Hero Card -->
       <div
         class="bg-white rounded-2xl border border-emerald-200 p-5 sm:p-6 shadow-xs space-y-5"
       >
@@ -1369,13 +975,18 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
               <RotateCcw class="w-4 h-4" />
               继续训练（继续计时）
             </button>
-            <button
-              type="button"
-              @click="returnToIdle"
+            <RouterLink
+              to="/stats"
+              class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition"
+            >
+              查看训练统计
+            </RouterLink>
+            <RouterLink
+              to="/training"
               class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200/80 transition"
             >
-              返回开始训练
-            </button>
+              返回训练计划
+            </RouterLink>
           </div>
         </div>
 

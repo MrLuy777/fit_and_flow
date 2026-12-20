@@ -235,6 +235,15 @@ MIGRATIONS: list[tuple[str, str]] = [
         PRAGMA foreign_keys = ON;
         """,
     ),
+    (
+        "010_plan_item_target_metrics",
+        """
+        ALTER TABLE workout_plan_items ADD COLUMN target_weight_kg REAL;
+        ALTER TABLE workout_plan_items ADD COLUMN target_reps INTEGER;
+        ALTER TABLE workout_plan_items ADD COLUMN target_duration_sec INTEGER;
+        ALTER TABLE workout_plan_items ADD COLUMN target_distance_m REAL;
+        """,
+    ),
 ]
 
 

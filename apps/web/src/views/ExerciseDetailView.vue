@@ -6,21 +6,25 @@ import {
   Award,
   Check,
   CheckCircle2,
+  ClipboardList,
   Crop,
   Edit3,
   Film,
   History,
+  Minus,
   Plus,
   Scissors,
   StickyNote,
   Trash2,
   Upload,
+  X,
 } from 'lucide-vue-next';
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 import ExerciseFormModal from '../components/ExerciseFormModal.vue';
 import { apiRequest, apiUpload } from '../lib/api';
 import {
+  EXERCISE_CATEGORIES,
   EXERCISE_CATEGORY_BADGE_CLASSES,
   EXERCISE_CATEGORY_LABELS,
   METRIC_TYPE_LABELS,
@@ -30,9 +34,8 @@ import {
   formatPrSummary,
   formatSessionVolume,
   formatSetItem,
-  getLocalTodayDate,
 } from '../lib/fitness';
-import type { ExerciseItem } from '../types/api';
+import type { ExerciseItem, WorkoutPlan } from '../types/api';
 
 const route = useRoute();
 const router = useRouter();
@@ -54,7 +57,16 @@ const trimEndSec = ref<number | null>(null);
 const trimmingVideo = ref(false);
 const detailVideoRef = ref<HTMLVideoElement | null>(null);
 const currentDetailTime = ref(0);
-const addingToWorkout = ref(false);
+
+const showPlanPickerModal = ref(false);
+const plans = ref<WorkoutPlan[]>([]);
+const plansLoading = ref(false);
+const planModalError = ref<string | null>(null);
+const selectedTargetSets = ref(3);
+const addingToPlanId = ref<number | null>(null);
+const newPlanName = ref('');
+const creatingPlanAndAdding = ref(false);
+const addedPlanNotice = ref<{ planId: number; planName: string } | null>(null);
 
 const exerciseId = computed(() => Number(route.params.id));
 
@@ -225,22 +237,79 @@ async function handleDeleteOrArchive() {
   }
 }
 
-async function handleAddToTodayWorkout() {
+async function openAddToPlanModal() {
   if (!exercise.value) return;
-  addingToWorkout.value = true;
+  const cat = exercise.value.category;
+  selectedTargetSets.value = cat === 'strength' ? 3 : cat === 'activation' ? 2 : 1;
+  planModalError.value = null;
+  newPlanName.value = '';
+  showPlanPickerModal.value = true;
+  plansLoading.value = true;
   try {
-    await apiRequest('/api/workouts/entries', {
+    plans.value = await apiRequest<WorkoutPlan[]>('/api/plans');
+  } catch (err) {
+    planModalError.value = err instanceof Error ? err.message : '加载训练计划失败';
+  } finally {
+    plansLoading.value = false;
+  }
+}
+
+function existingSetsInPlan(plan: WorkoutPlan): number {
+  if (!exercise.value) return 0;
+  return plan.items
+    .filter((i) => i.exerciseId === exercise.value!.id)
+    .reduce((sum, i) => sum + i.targetSets, 0);
+}
+
+async function handleAddToPlan(plan: WorkoutPlan) {
+  if (!exercise.value) return;
+  addingToPlanId.value = plan.id;
+  planModalError.value = null;
+  try {
+    await apiRequest<WorkoutPlan>(`/api/plans/${plan.id}/items`, {
       method: 'POST',
       body: JSON.stringify({
         exerciseId: exercise.value.id,
-        sessionDate: getLocalTodayDate(),
+        targetSets: selectedTargetSets.value,
       }),
     });
-    router.push('/');
+    showPlanPickerModal.value = false;
+    addedPlanNotice.value = { planId: plan.id, planName: plan.name };
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '加入今日训练失败';
+    planModalError.value = err instanceof Error ? err.message : '加入计划失败';
   } finally {
-    addingToWorkout.value = false;
+    addingToPlanId.value = null;
+  }
+}
+
+async function handleCreatePlanAndAdd() {
+  if (!exercise.value) return;
+  const cleanName = newPlanName.value.trim();
+  if (!cleanName) {
+    planModalError.value = '请输入新计划名称';
+    return;
+  }
+  creatingPlanAndAdding.value = true;
+  planModalError.value = null;
+  try {
+    const created = await apiRequest<WorkoutPlan>('/api/plans', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: cleanName,
+        items: [
+          {
+            exerciseId: exercise.value.id,
+            targetSets: selectedTargetSets.value,
+          },
+        ],
+      }),
+    });
+    showPlanPickerModal.value = false;
+    addedPlanNotice.value = { planId: created.id, planName: created.name };
+  } catch (err) {
+    planModalError.value = err instanceof Error ? err.message : '创建并加入计划失败';
+  } finally {
+    creatingPlanAndAdding.value = false;
   }
 }
 </script>
@@ -281,14 +350,31 @@ async function handleAddToTodayWorkout() {
         <button
           v-if="!exercise.isArchived"
           type="button"
-          :disabled="addingToWorkout"
-          @click="handleAddToTodayWorkout"
-          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium hover:bg-emerald-700 disabled:opacity-50 transition"
+          @click="openAddToPlanModal"
+          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium hover:bg-emerald-700 transition"
         >
           <Plus class="w-4 h-4" />
-          {{ addingToWorkout ? '加入中...' : '加入今日训练' }}
+          加入计划
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="addedPlanNotice"
+      class="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm flex flex-wrap items-center justify-between gap-2"
+    >
+      <span class="inline-flex items-center gap-1.5">
+        <CheckCircle2 class="w-4 h-4 text-emerald-600 shrink-0" />
+        <span>
+          已将「{{ exercise?.name }}」加入计划「{{ addedPlanNotice.planName }}」
+        </span>
+      </span>
+      <RouterLink
+        :to="`/training/${addedPlanNotice.planId}`"
+        class="text-xs font-semibold text-emerald-700 hover:underline"
+      >
+        前往查看计划 →
+      </RouterLink>
     </div>
 
     <div
@@ -648,7 +734,7 @@ async function handleAddToTodayWorkout() {
           v-if="!exercise.history || exercise.history.length === 0"
           class="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs sm:text-sm text-slate-400"
         >
-          还没有已完成的历史记录。将该动作「加入今日训练」并勾选完成组数后，容量和 PR 会自动同步到这里。
+          还没有已完成的历史记录。将该动作加入训练计划并在「开始训练」中完成打卡后，容量和 PR 会自动同步到这里。
         </div>
 
         <div v-else class="space-y-3">
@@ -695,5 +781,142 @@ async function handleAddToTodayWorkout() {
       @close="showEditModal = false"
       @saved="(updated) => { exercise = updated; notesDraft = updated.notes; }"
     />
+
+    <!-- Choose Plan Modal -->
+    <div
+      v-if="showPlanPickerModal"
+      class="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
+      <div
+        class="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[85vh] flex flex-col shadow-xl"
+      >
+        <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div>
+            <h3 class="font-semibold text-base text-slate-900">选择要加入的训练计划</h3>
+            <p v-if="exercise" class="text-xs text-slate-500 mt-0.5">
+              动作：{{ exercise.name }}（{{ EXERCISE_CATEGORY_LABELS[exercise.category] }}）
+            </p>
+          </div>
+          <button
+            type="button"
+            @click="showPlanPickerModal = false"
+            class="p-1 rounded-lg text-slate-400 hover:bg-slate-100"
+          >
+            <X class="w-5 h-5" />
+          </button>
+        </div>
+
+        <div class="px-5 py-3 border-b border-slate-100 bg-slate-50/60 flex items-center justify-between">
+          <span class="text-xs font-medium text-slate-600">计划组数</span>
+          <div
+            class="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden"
+          >
+            <button
+              type="button"
+              @click="selectedTargetSets = Math.max(1, selectedTargetSets - 1)"
+              class="px-2.5 py-1.5 text-slate-500 hover:bg-slate-100"
+            >
+              <Minus class="w-3.5 h-3.5" />
+            </button>
+            <span class="px-3 text-xs font-semibold text-slate-900 tabular-nums">
+              {{ selectedTargetSets }} 组
+            </span>
+            <button
+              type="button"
+              @click="selectedTargetSets = Math.min(30, selectedTargetSets + 1)"
+              class="px-2.5 py-1.5 text-slate-500 hover:bg-slate-100"
+            >
+              <Plus class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="planModalError"
+          class="mx-5 mt-3 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs"
+        >
+          {{ planModalError }}
+        </div>
+
+        <div class="p-4 overflow-y-auto divide-y divide-slate-100 flex-1">
+          <div v-if="plansLoading" class="py-8 text-center text-xs text-slate-400">
+            正在加载训练计划...
+          </div>
+
+          <div
+            v-else-if="plans.length === 0"
+            class="py-8 text-center space-y-2 text-xs text-slate-400"
+          >
+            <ClipboardList class="w-6 h-6 text-slate-300 mx-auto" />
+            <p class="text-sm text-slate-600 font-medium">还没有训练计划</p>
+            <p>可在下方直接输入名称新建计划并加入此动作。</p>
+          </div>
+
+          <button
+            v-else
+            v-for="(plan, idx) in plans"
+            :key="plan.id"
+            type="button"
+            :disabled="addingToPlanId === plan.id || creatingPlanAndAdding"
+            @click="handleAddToPlan(plan)"
+            class="w-full py-3 px-2.5 flex items-center justify-between gap-3 text-left hover:bg-emerald-50/50 rounded-xl transition disabled:opacity-50"
+          >
+            <div class="min-w-0 space-y-1">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span
+                  class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-semibold tabular-nums"
+                >
+                  #{{ idx + 1 }}
+                </span>
+                <span class="font-semibold text-sm text-slate-900 truncate">{{ plan.name }}</span>
+                <span
+                  v-if="existingSetsInPlan(plan) > 0"
+                  class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium"
+                >
+                  已在计划中
+                </span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                <span>共 {{ plan.itemCount }} 个动作</span>
+                <template v-for="cat in EXERCISE_CATEGORIES" :key="cat">
+                  <span
+                    v-if="plan.categoryCounts[cat] > 0"
+                    class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                    :class="EXERCISE_CATEGORY_BADGE_CLASSES[cat]"
+                  >
+                    {{ EXERCISE_CATEGORY_LABELS[cat] }} {{ plan.categoryCounts[cat] }}
+                  </span>
+                </template>
+              </div>
+            </div>
+
+            <span class="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 shrink-0">
+              <Plus class="w-4 h-4" />
+              {{ addingToPlanId === plan.id ? '加入中...' : '加入' }}
+            </span>
+          </button>
+        </div>
+
+        <!-- Quick Create New Plan & Add -->
+        <form
+          @submit.prevent="handleCreatePlanAndAdd"
+          class="px-4 py-3.5 border-t border-slate-100 bg-slate-50/60 flex items-center gap-2"
+        >
+          <input
+            v-model="newPlanName"
+            type="text"
+            placeholder="或新建计划名称（如：练背日 A）..."
+            class="flex-1 px-3 py-2 rounded-xl bg-white border border-slate-200/80 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
+          />
+          <button
+            type="submit"
+            :disabled="creatingPlanAndAdding || !newPlanName.trim()"
+            class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-45 shrink-0"
+          >
+            {{ creatingPlanAndAdding ? '创建中...' : '新建并加入' }}
+          </button>
+        </form>
+      </div>
+    </div>
   </div>
 </template>

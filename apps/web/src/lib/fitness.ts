@@ -222,3 +222,71 @@ export function formatLastRecord(
   if (!record) return null;
   return formatSetItem(metricType, record);
 }
+
+export function defaultPlanTargets(
+  metricType: MetricType,
+  lastRecord?: LastExerciseRecord | null
+): {
+  targetWeightKg: number | null;
+  targetReps: number | null;
+  targetDurationSec: number | null;
+  targetDistanceM: number | null;
+} {
+  switch (metricType) {
+    case 'weighted_reps':
+      return {
+        targetWeightKg: lastRecord?.weightKg ?? 20,
+        targetReps: lastRecord?.reps ?? 10,
+        targetDurationSec: null,
+        targetDistanceM: null,
+      };
+    case 'bodyweight_reps':
+      return {
+        targetWeightKg: lastRecord?.weightKg ?? 0,
+        targetReps: lastRecord?.reps ?? 10,
+        targetDurationSec: null,
+        targetDistanceM: null,
+      };
+    case 'duration':
+      return {
+        targetWeightKg: null,
+        targetReps: null,
+        targetDurationSec: lastRecord?.durationSec ?? 60,
+        targetDistanceM: null,
+      };
+    case 'distance_duration':
+      return {
+        targetWeightKg: null,
+        targetReps: null,
+        targetDurationSec: lastRecord?.durationSec ?? 600,
+        targetDistanceM: lastRecord?.distanceM ?? 1000,
+      };
+  }
+}
+
+export function formatPlanItemSummary(
+  metricType: MetricType,
+  item: {
+    targetSets: number;
+    targetWeightKg: number | null;
+    targetReps: number | null;
+    targetDurationSec: number | null;
+    targetDistanceM: number | null;
+  }
+): string {
+  const hasAnyTarget =
+    item.targetWeightKg !== null ||
+    item.targetReps !== null ||
+    item.targetDurationSec !== null ||
+    item.targetDistanceM !== null;
+  if (!hasAnyTarget) {
+    return `${item.targetSets} 组`;
+  }
+  const singleSetText = formatSetItem(metricType, {
+    weightKg: item.targetWeightKg,
+    reps: item.targetReps,
+    durationSec: item.targetDurationSec,
+    distanceM: item.targetDistanceM,
+  });
+  return `${singleSetText} × ${item.targetSets} 组`;
+}

@@ -109,7 +109,14 @@ def _recent_sets_for_exercise(
     metric_type: str,
     count: int,
     exclude_session_id: Optional[int] = None,
+    plan_defaults: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
+    fallback = _fallback_default_set(metric_type)
+    if plan_defaults:
+        for k in ("weight_kg", "reps", "duration_sec", "distance_m"):
+            if plan_defaults.get(k) is not None:
+                fallback[k] = plan_defaults[k]
+
     query = """
         SELECT we.id AS entry_id
         FROM workout_entries we
@@ -125,8 +132,7 @@ def _recent_sets_for_exercise(
 
     last_entry = db.execute(query, tuple(params)).fetchone()
     if not last_entry:
-        base = _fallback_default_set(metric_type)
-        return [dict(base) for _ in range(count)]
+        return [dict(fallback) for _ in range(count)]
 
     last_sets = db.execute(
         """
@@ -139,18 +145,17 @@ def _recent_sets_for_exercise(
     ).fetchall()
 
     if not last_sets:
-        base = _fallback_default_set(metric_type)
-        return [dict(base) for _ in range(count)]
+        return [dict(fallback) for _ in range(count)]
 
     result: list[dict[str, Any]] = []
     for idx in range(count):
         src = last_sets[idx] if idx < len(last_sets) else last_sets[-1]
         result.append(
             {
-                "weight_kg": src["weight_kg"],
-                "reps": src["reps"],
-                "duration_sec": src["duration_sec"],
-                "distance_m": src["distance_m"],
+                "weight_kg": src["weight_kg"] if src["weight_kg"] is not None else fallback["weight_kg"],
+                "reps": src["reps"] if src["reps"] is not None else fallback["reps"],
+                "duration_sec": src["duration_sec"] if src["duration_sec"] is not None else fallback["duration_sec"],
+                "distance_m": src["distance_m"] if src["distance_m"] is not None else fallback["distance_m"],
             }
         )
     return result
@@ -348,17 +353,22 @@ def get_active_session(db: sqlite3.Connection = Depends(_get_db)):
 
 @router.get("/sessions")
 def list_workout_sessions(
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=20, ge=1, le=200),
+    month: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
     session_status: Optional[str] = Query(default=None, alias="status"),
     db: sqlite3.Connection = Depends(_get_db),
 ):
     query = "SELECT * FROM workout_sessions WHERE user_id = 1"
     params: list[Any] = []
+    if month:
+        query += " AND substr(session_date, 1, 7) = ?"
+        params.append(month)
     if session_status in ("in_progress", "completed"):
         query += " AND status = ?"
         params.append(session_status)
+    effective_limit = 200 if month and limit == 20 else limit
     query += " ORDER BY session_date DESC, id DESC LIMIT ?"
-    params.append(limit)
+    params.append(effective_limit)
 
     rows = db.execute(query, tuple(params)).fetchall()
     summaries: list[dict[str, Any]] = []
@@ -475,6 +485,12 @@ def start_workout_session(
                 item["metric_type"],
                 max(1, int(item["target_sets"] or 1)),
                 exclude_session_id=session_id,
+                plan_defaults={
+                    "weight_kg": item["target_weight_kg"],
+                    "reps": item["target_reps"],
+                    "duration_sec": item["target_duration_sec"],
+                    "distance_m": item["target_distance_m"],
+                },
             )
             for s_idx, vals in enumerate(set_defaults, start=1):
                 db.execute(

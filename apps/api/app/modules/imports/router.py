@@ -26,9 +26,15 @@ from app.modules.exercises.router import (
     MuscleGroup,
 )
 from app.modules.exercises.service import find_exercise_by_name
-from app.modules.imports.analyzer import get_public_ai_config, save_ai_config
+from app.modules.imports.analyzer import (
+    AIConfigMissingError,
+    analyze_range_to_single_exercise,
+    get_public_ai_config,
+    save_ai_config,
+)
 from app.modules.imports.bilibili import extract_bilibili_url
 from app.modules.imports.service import (
+    _parse_transcript,
     analyze_import_background_task,
     append_import_progress,
     approve_draft_to_exercise,
@@ -60,6 +66,25 @@ class UpdateImportConfigRequest(BaseModel):
     apiKey: Optional[str] = Field(default=None, max_length=500)
     model: Optional[str] = Field(default=None, max_length=120)
     baseUrl: Optional[str] = Field(default=None, max_length=300)
+
+
+class AnalyzeRangeRequest(BaseModel):
+    startSec: Optional[float] = Field(default=None, ge=0)
+    endSec: Optional[float] = Field(default=None, gt=0)
+    hintName: str = Field(default="", max_length=100)
+
+
+class CreateDraftRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    category: ExerciseCategory = "strength"
+    muscleGroup: MuscleGroup = "full_body"
+    equipment: EquipmentType = "其他"
+    metricType: MetricType = "weighted_reps"
+    cues: list[str] = Field(default_factory=list)
+    commonMistakes: list[str] = Field(default_factory=list)
+    notes: str = Field(default="", max_length=2000)
+    startSec: Optional[float] = Field(default=None, ge=0)
+    endSec: Optional[float] = Field(default=None, gt=0)
 
 
 class UpdateDraftRequest(BaseModel):
@@ -300,6 +325,49 @@ def trigger_ai_analysis(
     return ok_response(row_to_import(db, updated))
 
 
+@router.post("/{import_id}/analyze-range")
+def analyze_import_time_range(
+    import_id: int,
+    payload: AnalyzeRangeRequest,
+    request: Request,
+    db: sqlite3.Connection = Depends(_get_db),
+):
+    row = db.execute(
+        "SELECT * FROM video_imports WHERE id = ? AND user_id = 1",
+        (import_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="视频导入记录不存在")
+
+    if (
+        payload.startSec is not None
+        and payload.endSec is not None
+        and payload.endSec <= payload.startSec
+    ):
+        raise HTTPException(status_code=400, detail="结束时间必须大于开始时间")
+
+    transcript_segments = _parse_transcript(row["transcript_json"])
+    try:
+        result = analyze_range_to_single_exercise(
+            transcript_segments,
+            title=row["title"] or "",
+            duration_sec=row["duration_sec"],
+            start_sec=payload.startSec,
+            end_sec=payload.endSec,
+            hint_name=payload.hintName,
+            settings=request.app.state.settings,
+        )
+        return ok_response(result)
+    except AIConfigMissingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail=f"AI 填充动作信息失败：{str(exc)[:220]}"
+        ) from exc
+
+
 @router.post("/{import_id}/auto-crop")
 def auto_crop_import_video(
     import_id: int,
@@ -475,6 +543,110 @@ def delete_import(
     return ok_response({"deleted": True, "id": import_id})
 
 
+@router.post("/{import_id}/drafts", status_code=status.HTTP_201_CREATED)
+def create_manual_draft(
+    import_id: int,
+    payload: CreateDraftRequest,
+    request: Request,
+    db: sqlite3.Connection = Depends(_get_db),
+):
+    imp_row = db.execute(
+        "SELECT * FROM video_imports WHERE id = ? AND user_id = 1",
+        (import_id,),
+    ).fetchone()
+    if not imp_row:
+        raise HTTPException(status_code=404, detail="视频导入记录不存在")
+
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="动作名称不能为空")
+
+    if (
+        payload.startSec is not None
+        and payload.endSec is not None
+        and payload.endSec <= payload.startSec
+    ):
+        raise HTTPException(status_code=400, detail="结束时间必须大于开始时间")
+
+    cues_json = json.dumps(
+        [c.strip() for c in payload.cues if c and c.strip()], ensure_ascii=False
+    )
+    mistakes_json = json.dumps(
+        [m.strip() for m in payload.commonMistakes if m and m.strip()],
+        ensure_ascii=False,
+    )
+    matched = find_exercise_by_name(db, clean_name, category=payload.category)
+    matched_id = matched["id"] if matched else None
+
+    with db:
+        max_row = db.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) AS m FROM exercise_drafts WHERE import_id = ?",
+            (import_id,),
+        ).fetchone()
+        next_order = int(max_row["m"]) + 1
+        cur = db.execute(
+            """
+            INSERT INTO exercise_drafts (
+                user_id, import_id, sort_order, name, category, muscle_group, equipment,
+                metric_type, cues_json, common_mistakes_json, notes,
+                start_sec, end_sec, matched_exercise_id, review_status
+            )
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            """,
+            (
+                import_id,
+                next_order,
+                clean_name,
+                payload.category,
+                payload.muscleGroup,
+                payload.equipment,
+                payload.metricType,
+                cues_json,
+                mistakes_json,
+                payload.notes.strip(),
+                payload.startSec,
+                payload.endSec,
+                matched_id,
+            ),
+        )
+        draft_id = cur.lastrowid
+
+    clip_path = None
+    if (
+        imp_row["video_path"]
+        and (payload.startSec is not None or payload.endSec is not None)
+    ):
+        imports_dir = request.app.state.settings.imports_dir
+        source_video = (imports_dir / imp_row["video_path"]).resolve()
+        if source_video.is_file():
+            clip_filename = f"draft_{import_id}_{draft_id}.mp4"
+            try:
+                trim_or_copy_video(
+                    source_video,
+                    imports_dir / clip_filename,
+                    payload.startSec,
+                    payload.endSec,
+                )
+                clip_path = clip_filename
+            except Exception as exc:
+                with db:
+                    db.execute("DELETE FROM exercise_drafts WHERE id = ?", (draft_id,))
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    with db:
+        if clip_path:
+            db.execute(
+                "UPDATE exercise_drafts SET clip_path = ?, updated_at = datetime('now') WHERE id = ?",
+                (clip_path, draft_id),
+            )
+        created = db.execute(
+            "SELECT * FROM exercise_drafts WHERE id = ?", (draft_id,)
+        ).fetchone()
+
+    sync_import_review_status(db, import_id)
+    return ok_response(row_to_draft(created))
+
+
 @router.patch("/drafts/{draft_id}")
 def update_draft(
     draft_id: int,
@@ -615,6 +787,41 @@ def reject_draft(draft_id: int, db: sqlite3.Connection = Depends(_get_db)):
             WHERE id = ? AND user_id = 1
             """,
             (draft_id,),
+        )
+        updated = db.execute(
+            "SELECT * FROM exercise_drafts WHERE id = ?", (draft_id,)
+        ).fetchone()
+
+    sync_import_review_status(db, existing["import_id"])
+    return ok_response(row_to_draft(updated))
+
+
+@router.post("/drafts/{draft_id}/restore")
+def restore_draft(draft_id: int, db: sqlite3.Connection = Depends(_get_db)):
+    existing = db.execute(
+        "SELECT * FROM exercise_drafts WHERE id = ? AND user_id = 1",
+        (draft_id,),
+    ).fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="动作草稿不存在")
+    if existing["review_status"] == "approved":
+        raise HTTPException(status_code=400, detail="已入库动作无需解除忽略")
+
+    matched = find_exercise_by_name(
+        db, existing["name"], category=existing["category"]
+    )
+    matched_id = matched["id"] if matched else None
+
+    with db:
+        db.execute(
+            """
+            UPDATE exercise_drafts
+            SET review_status = 'pending',
+                matched_exercise_id = ?,
+                updated_at = datetime('now')
+            WHERE id = ? AND user_id = 1
+            """,
+            (matched_id, draft_id),
         )
         updated = db.execute(
             "SELECT * FROM exercise_drafts WHERE id = ?", (draft_id,)

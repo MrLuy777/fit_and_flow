@@ -61,6 +61,32 @@ SYSTEM_PROMPT = f"""你是一个专业的健身动作整理助手。
 4. 如果语音中有口误或同音错别字（如把“肱三头肌”识别成同音词），请按健身专业术语自动纠偏。"""
 
 
+RANGE_SYSTEM_PROMPT = f"""你是一个专业的健身动作整理助手。
+用户正在视频的某个特定时间段内手动补录或微调「单个健身动作」。
+请结合提供的「时间段语音字幕」和「用户提示的动作名称（若有）」，整理出这一个动作的标准结构化信息。
+
+返回格式必须是纯 JSON 对象，结构如下：
+{{
+  "exercises": [
+    {{
+      "name": "动作中文名称（简洁标准，若用户已提供提示名称则优先参考并规范化）",
+      "category": "必须从以下枚举选一（warmup=热身, activation=激活, strength=力量, stretch=拉伸）: {', '.join(EXERCISE_CATEGORIES)}",
+      "muscleGroup": "必须从以下枚举选一: {', '.join(MUSCLE_GROUPS)}",
+      "equipment": "必须从以下枚举选一: {', '.join(EQUIPMENT_TYPES)}",
+      "metricType": "必须从以下枚举选一: {', '.join(METRIC_TYPES)}",
+      "cues": ["动作要点1", "动作要点2", "动作要点3"],
+      "commonMistakes": ["常见错误1", "常见错误2"],
+      "notes": "补充说明或组数建议（可为空字符串）"
+    }}
+  ]
+}}
+
+要求：
+1. 仅输出合法 JSON，不要输出 Markdown 代码块或任何额外解释文字。
+2. 只输出这 1 个最核心的动作。
+3. 如果语音中有口误或同音错别字，请按健身专业术语纠偏；若语音信息较少但用户提供了动作名称，请结合标准健身知识补全动作要点与常见错误。"""
+
+
 class AIConfigMissingError(RuntimeError):
     """Raised when no LLM provider key is configured."""
 
@@ -301,7 +327,9 @@ def _build_user_prompt(
     return "\n\n".join(parts)
 
 
-def _call_openai_text(user_prompt: str, cfg: AIConfig) -> str:
+def _call_openai_text(
+    user_prompt: str, cfg: AIConfig, system_prompt: str = SYSTEM_PROMPT
+) -> str:
     with httpx.Client(timeout=180.0) as client:
         res = client.post(
             f"{cfg.base_url}/chat/completions",
@@ -309,7 +337,7 @@ def _call_openai_text(user_prompt: str, cfg: AIConfig) -> str:
             json={
                 "model": cfg.model,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
                 "temperature": 0.2,
@@ -321,12 +349,14 @@ def _call_openai_text(user_prompt: str, cfg: AIConfig) -> str:
         return str((choices[0].get("message") or {}).get("content") or "")
 
 
-def _call_gemini_text(user_prompt: str, cfg: AIConfig) -> str:
+def _call_gemini_text(
+    user_prompt: str, cfg: AIConfig, system_prompt: str = SYSTEM_PROMPT
+) -> str:
     with httpx.Client(timeout=180.0) as client:
         res = client.post(
             f"{cfg.base_url}/v1beta/models/{cfg.model}:generateContent?key={cfg.api_key}",
             json={
-                "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"parts": [{"text": user_prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json"},
             },
@@ -336,6 +366,14 @@ def _call_gemini_text(user_prompt: str, cfg: AIConfig) -> str:
         candidates = data.get("candidates") or []
         parts = (candidates[0].get("content") or {}).get("parts") or []
         return str(parts[0].get("text") or "")
+
+
+def _call_llm_text(
+    user_prompt: str, cfg: AIConfig, system_prompt: str = SYSTEM_PROMPT
+) -> str:
+    if cfg.provider == "gemini":
+        return _call_gemini_text(user_prompt, cfg, system_prompt=system_prompt)
+    return _call_openai_text(user_prompt, cfg, system_prompt=system_prompt)
 
 
 def analyze_transcript_to_drafts(
@@ -351,8 +389,53 @@ def analyze_transcript_to_drafts(
 
     cfg = load_ai_config(settings)
     user_prompt = _build_user_prompt(transcript_segments, title, duration_sec, metadata)
-    if cfg.provider == "gemini":
-        raw_text = _call_gemini_text(user_prompt, cfg)
-    else:
-        raw_text = _call_openai_text(user_prompt, cfg)
+    raw_text = _call_llm_text(user_prompt, cfg, system_prompt=SYSTEM_PROMPT)
     return normalize_analyzed_exercises(raw_text, duration_sec)
+
+
+def analyze_range_to_single_exercise(
+    transcript_segments: list[dict[str, Any]],
+    *,
+    title: str,
+    duration_sec: Optional[float],
+    start_sec: Optional[float],
+    end_sec: Optional[float],
+    hint_name: str,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Use configured pure-text LLM to populate one exercise from a time-range transcript slice."""
+    lo = start_sec if start_sec is not None else 0.0
+    hi = end_sec if end_sec is not None else (duration_sec if duration_sec is not None else float("inf"))
+    sliced = [
+        seg
+        for seg in transcript_segments
+        if float(seg.get("end", 0.0)) >= lo and float(seg.get("start", 0.0)) <= hi
+    ]
+    clean_hint = hint_name.strip()
+
+    if not sliced and not clean_hint:
+        raise ValueError("当前时间段内没有匹配到语音字幕，请先扩大时间范围或填写动作名称")
+
+    cfg = load_ai_config(settings)
+    timeline_text = format_transcript_timeline(sliced) if sliced else "（该时间段无语音讲解）"
+    prompt_parts = [
+        f"来源视频标题：{title or '无'}",
+        f"选定片段时间：{lo:.1f}s - {('末' if hi == float('inf') else f'{hi:.1f}s')}",
+        f"用户提示的动作名称：{clean_hint or '未填写，请从字幕中识别'}",
+        f"该时段语音字幕：\n{timeline_text}",
+    ]
+    raw_text = _call_llm_text(
+        "\n\n".join(prompt_parts), cfg, system_prompt=RANGE_SYSTEM_PROMPT
+    )
+    items = normalize_analyzed_exercises(raw_text, duration_sec)
+    item = items[0]
+    return {
+        "name": item["name"],
+        "category": item["category"],
+        "muscleGroup": item["muscleGroup"],
+        "equipment": item["equipment"],
+        "metricType": item["metricType"],
+        "cues": item["cues"],
+        "commonMistakes": item["commonMistakes"],
+        "notes": item["notes"],
+    }
