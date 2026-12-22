@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
+import WorkoutTimerClock from '../components/WorkoutTimerClock.vue';
 import { apiRequest } from '../lib/api';
 import {
   EXERCISE_CATEGORIES,
@@ -56,10 +57,25 @@ const activePhaseFilter = ref<ExerciseCategory>('warmup');
 const savingNotes = ref(false);
 const notesSavedHint = ref(false);
 
-// Live timer state
-const liveElapsedSec = ref(0);
-let timerHandle: ReturnType<typeof setInterval> | null = null;
-let serverOffsetMs = 0;
+type NumericSetField = 'weightKg' | 'reps' | 'durationSec' | 'distanceM';
+type EntryInputField = NumericSetField | 'targetSets';
+type EntryPatch = {
+  completed?: boolean;
+  targetSets?: number;
+  weightKg?: number | null;
+  reps?: number | null;
+  durationSec?: number | null;
+  distanceM?: number | null;
+};
+
+// Local input drafts & serialized per-entry PATCH queue
+const inputDrafts = ref<Record<string, string>>({});
+const dirtyFields = new Set<string>();
+const fieldDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const entryPendingPatches = new Map<number, EntryPatch>();
+const entryInFlight = new Map<number, Promise<void>>();
+const entryPatchSeq = new Map<number, number>();
+let tempSetIdSeq = -1;
 
 // Add exercise modal during active workout
 const showPickerModal = ref(false);
@@ -71,6 +87,21 @@ const pickerCategory = ref<'all' | ExerciseCategory>('all');
 // Inline video modal
 const previewVideo = ref<{ name: string; url: string } | null>(null);
 
+function draftKey(entryId: number, field: EntryInputField): string {
+  return `${entryId}:${field}`;
+}
+
+function clearAllDraftsAndTimers() {
+  for (const timer of fieldDebounceTimers.values()) {
+    clearTimeout(timer);
+  }
+  fieldDebounceTimers.clear();
+  dirtyFields.clear();
+  inputDrafts.value = {};
+}
+
+onUnmounted(clearAllDraftsAndTimers);
+
 function pickInitialPhase(sess: WorkoutSession): ExerciseCategory {
   for (const cat of EXERCISE_CATEGORIES) {
     if (sess.entries.some((e) => e.exercise.category === cat)) {
@@ -80,48 +111,10 @@ function pickInitialPhase(sess: WorkoutSession): ExerciseCategory {
   return 'warmup';
 }
 
-function syncClockOffset(sess: WorkoutSession) {
-  if (sess.serverNowEpoch) {
-    serverOffsetMs = Date.now() - sess.serverNowEpoch * 1000;
-  } else {
-    serverOffsetMs = 0;
-  }
-  updateLiveElapsed();
-}
-
-function updateLiveElapsed() {
-  const sess = activeSession.value;
-  if (!sess) {
-    liveElapsedSec.value = 0;
-    return;
-  }
-  if (sess.status === 'in_progress' && sess.activeStartedAt !== null) {
-    const adjustedNowSec = (Date.now() - serverOffsetMs) / 1000;
-    const segment = Math.max(0, Math.floor(adjustedNowSec - sess.activeStartedAt));
-    liveElapsedSec.value = (sess.accumulatedSec || 0) + segment;
-  } else {
-    liveElapsedSec.value = sess.durationSec || sess.elapsedSec || 0;
-  }
-}
-
-function startTimerLoop() {
-  stopTimerLoop();
-  updateLiveElapsed();
-  timerHandle = setInterval(updateLiveElapsed, 1000);
-}
-
-function stopTimerLoop() {
-  if (timerHandle !== null) {
-    clearInterval(timerHandle);
-    timerHandle = null;
-  }
-}
-
-onUnmounted(stopTimerLoop);
-
 async function loadState() {
   loading.value = true;
   errorMessage.value = null;
+  clearAllDraftsAndTimers();
   try {
     const sessionIdParam = route.query.sessionId;
     if (sessionIdParam) {
@@ -133,10 +126,7 @@ async function loadState() {
           reportSession.value = null;
           activePhaseFilter.value = pickInitialPhase(loaded);
           viewMode.value = 'active';
-          syncClockOffset(loaded);
-          startTimerLoop();
         } else {
-          stopTimerLoop();
           activeSession.value = null;
           reportSession.value = loaded;
           viewMode.value = 'report';
@@ -164,8 +154,6 @@ async function loadState() {
       reportSession.value = null;
       activePhaseFilter.value = pickInitialPhase(active);
       viewMode.value = 'active';
-      syncClockOffset(active);
-      startTimerLoop();
     } else {
       router.replace('/training');
     }
@@ -188,6 +176,7 @@ watch(
 
 async function startSessionWithPlan(planId: number) {
   errorMessage.value = null;
+  clearAllDraftsAndTimers();
   const created = await apiRequest<WorkoutSession>('/api/workouts/sessions/start', {
     method: 'POST',
     body: JSON.stringify({
@@ -199,19 +188,18 @@ async function startSessionWithPlan(planId: number) {
   reportSession.value = null;
   activePhaseFilter.value = pickInitialPhase(created);
   viewMode.value = 'active';
-  syncClockOffset(created);
-  startTimerLoop();
 }
 
 async function handleFinishWorkout() {
   if (!activeSession.value?.id) return;
   errorMessage.value = null;
   try {
+    await flushAllPendingPatches();
     const finished = await apiRequest<WorkoutSession>(
       `/api/workouts/sessions/${activeSession.value.id}/finish`,
       { method: 'POST' }
     );
-    stopTimerLoop();
+    clearAllDraftsAndTimers();
     activeSession.value = null;
     reportSession.value = finished;
     viewMode.value = 'report';
@@ -224,6 +212,7 @@ async function handleResumeWorkout() {
   if (!reportSession.value?.id) return;
   errorMessage.value = null;
   try {
+    clearAllDraftsAndTimers();
     const resumed = await apiRequest<WorkoutSession>(
       `/api/workouts/sessions/${reportSession.value.id}/resume`,
       { method: 'POST' }
@@ -232,8 +221,6 @@ async function handleResumeWorkout() {
     reportSession.value = null;
     activePhaseFilter.value = pickInitialPhase(resumed);
     viewMode.value = 'active';
-    syncClockOffset(resumed);
-    startTimerLoop();
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '继续训练失败';
   }
@@ -243,10 +230,10 @@ async function handleDiscardActiveWorkout() {
   if (!activeSession.value?.id) return;
   if (!window.confirm('确认放弃本次训练并删除当前记录吗？')) return;
   try {
+    clearAllDraftsAndTimers();
     await apiRequest(`/api/workouts/sessions/${activeSession.value.id}`, {
       method: 'DELETE',
     });
-    stopTimerLoop();
     activeSession.value = null;
     router.push('/training');
   } catch (err) {
@@ -275,63 +262,272 @@ function replaceEntryInSession(sess: WorkoutSession, updated: WorkoutEntryItem) 
   }
 }
 
-async function toggleEntryCompleted(entry: WorkoutEntryItem) {
-  if (!activeSession.value) return;
-  const nextCompleted = !isEntryCompleted(entry);
-  try {
-    const updated = await apiRequest<WorkoutEntryItem>(`/api/workouts/entries/${entry.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ completed: nextCompleted }),
-    });
-    replaceEntryInSession(activeSession.value, updated);
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '更新动作完成状态失败';
+function getFieldInputValue(entry: WorkoutEntryItem, field: EntryInputField): string {
+  const key = draftKey(entry.id, field);
+  if (Object.prototype.hasOwnProperty.call(inputDrafts.value, key)) {
+    return inputDrafts.value[key];
+  }
+  if (field === 'targetSets') {
+    return String(entry.sets.length);
+  }
+  return String(primarySet(entry)?.[field] ?? 0);
+}
+
+function cancelFieldDebounce(key: string) {
+  const timer = fieldDebounceTimers.get(key);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    fieldDebounceTimers.delete(key);
   }
 }
 
-async function updateEntryField(
-  entry: WorkoutEntryItem,
-  patch: {
-    weightKg?: number | null;
-    reps?: number | null;
-    durationSec?: number | null;
-    distanceM?: number | null;
-    targetSets?: number;
+function queueEntryPatch(entryId: number, patch: EntryPatch): Promise<void> {
+  if (!activeSession.value) return Promise.resolve();
+  const nextSeq = (entryPatchSeq.get(entryId) ?? 0) + 1;
+  entryPatchSeq.set(entryId, nextSeq);
+
+  const merged = { ...(entryPendingPatches.get(entryId) ?? {}), ...patch };
+  entryPendingPatches.set(entryId, merged);
+
+  const existing = entryInFlight.get(entryId);
+  if (existing) {
+    return existing;
   }
-) {
-  if (!activeSession.value) return;
-  try {
-    const updated = await apiRequest<WorkoutEntryItem>(`/api/workouts/entries/${entry.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    replaceEntryInSession(activeSession.value, updated);
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '更新动作参数失败';
+
+  const run = (async () => {
+    try {
+      while (entryPendingPatches.has(entryId)) {
+        const nextPatch = entryPendingPatches.get(entryId)!;
+        entryPendingPatches.delete(entryId);
+        const seqBefore = entryPatchSeq.get(entryId) ?? 0;
+
+        try {
+          const updated = await apiRequest<WorkoutEntryItem>(`/api/workouts/entries/${entryId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(nextPatch),
+          });
+          if (
+            activeSession.value &&
+            (entryPatchSeq.get(entryId) ?? 0) === seqBefore &&
+            !entryPendingPatches.has(entryId)
+          ) {
+            replaceEntryInSession(activeSession.value, updated);
+          }
+        } catch (err) {
+          errorMessage.value = err instanceof Error ? err.message : '更新动作参数失败';
+        }
+      }
+    } finally {
+      entryInFlight.delete(entryId);
+    }
+  })();
+
+  entryInFlight.set(entryId, run);
+  return run;
+}
+
+function applyOptimisticSetCount(entry: WorkoutEntryItem, targetSets: number) {
+  const clamped = Math.max(1, Math.min(30, Math.round(targetSets)));
+  const currLen = entry.sets.length;
+  if (clamped > currLen) {
+    const template = entry.sets[currLen - 1] ?? null;
+    const allDone = currLen > 0 && entry.sets.every((s) => s.completed);
+    const baseOrder = template ? template.setOrder : 0;
+    for (let i = 1; i <= clamped - currLen; i += 1) {
+      entry.sets.push({
+        id: tempSetIdSeq--,
+        entryId: entry.id,
+        setOrder: baseOrder + i,
+        weightKg: template?.weightKg ?? null,
+        reps: template?.reps ?? null,
+        durationSec: template?.durationSec ?? null,
+        distanceM: template?.distanceM ?? null,
+        completed: allDone,
+      });
+    }
+  } else if (clamped < currLen) {
+    entry.sets.splice(clamped);
+  }
+}
+
+function normalizeNumericValue(field: NumericSetField, raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return 0;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  if (field === 'reps' || field === 'durationSec') {
+    return Math.round(parsed);
+  }
+  return parsed;
+}
+
+function onFieldFocus(entry: WorkoutEntryItem, field: EntryInputField) {
+  const key = draftKey(entry.id, field);
+  if (!Object.prototype.hasOwnProperty.call(inputDrafts.value, key)) {
+    inputDrafts.value[key] = getFieldInputValue(entry, field);
   }
 }
 
 function onPrimaryNumberInput(
   entry: WorkoutEntryItem,
-  field: 'weightKg' | 'reps' | 'durationSec' | 'distanceM',
+  field: NumericSetField,
   rawValue: string
 ) {
-  const parsed = rawValue === '' ? 0 : Number(rawValue);
-  if (Number.isNaN(parsed) || parsed < 0) return;
+  const key = draftKey(entry.id, field);
+  inputDrafts.value[key] = rawValue;
+  dirtyFields.add(key);
+  cancelFieldDebounce(key);
+
+  const trimmed = rawValue.trim();
+  if (trimmed === '' || trimmed.endsWith('.')) {
+    return;
+  }
+
+  const parsed = normalizeNumericValue(field, trimmed);
+  if (parsed === null) return;
+
   for (const s of entry.sets) {
     s[field] = parsed;
   }
-  updateEntryField(entry, { [field]: parsed });
+
+  fieldDebounceTimers.set(
+    key,
+    setTimeout(() => {
+      fieldDebounceTimers.delete(key);
+      if (!dirtyFields.has(key)) return;
+      dirtyFields.delete(key);
+      queueEntryPatch(entry.id, { [field]: parsed });
+    }, 400)
+  );
 }
 
-function onChangeTargetSets(entry: WorkoutEntryItem, nextSets: number) {
+function onPrimaryNumberCommit(entry: WorkoutEntryItem, field: NumericSetField) {
+  const key = draftKey(entry.id, field);
+  cancelFieldDebounce(key);
+
+  const hasDraft = Object.prototype.hasOwnProperty.call(inputDrafts.value, key);
+  const raw = hasDraft ? inputDrafts.value[key] : getFieldInputValue(entry, field);
+  const wasDirty = dirtyFields.has(key);
+  dirtyFields.delete(key);
+  delete inputDrafts.value[key];
+
+  if (!wasDirty && !hasDraft) return;
+
+  const parsed = normalizeNumericValue(field, raw);
+  if (parsed === null) return;
+
+  const currentVal = primarySet(entry)?.[field] ?? 0;
+  for (const s of entry.sets) {
+    s[field] = parsed;
+  }
+  if (wasDirty || parsed !== currentVal) {
+    queueEntryPatch(entry.id, { [field]: parsed });
+  }
+}
+
+function onTargetSetsInput(entry: WorkoutEntryItem, rawValue: string) {
+  const key = draftKey(entry.id, 'targetSets');
+  inputDrafts.value[key] = rawValue;
+  dirtyFields.add(key);
+  cancelFieldDebounce(key);
+
+  const trimmed = rawValue.trim();
+  if (!/^\d+$/.test(trimmed)) return;
+
+  const parsed = Number(trimmed);
+  if (parsed < 1 || parsed > 30) return;
+
+  fieldDebounceTimers.set(
+    key,
+    setTimeout(() => {
+      fieldDebounceTimers.delete(key);
+      if (!dirtyFields.has(key)) return;
+      dirtyFields.delete(key);
+      applyOptimisticSetCount(entry, parsed);
+      queueEntryPatch(entry.id, { targetSets: parsed });
+    }, 400)
+  );
+}
+
+function onTargetSetsCommit(entry: WorkoutEntryItem) {
+  const key = draftKey(entry.id, 'targetSets');
+  cancelFieldDebounce(key);
+
+  const hasDraft = Object.prototype.hasOwnProperty.call(inputDrafts.value, key);
+  const raw = hasDraft ? inputDrafts.value[key] : String(entry.sets.length);
+  const wasDirty = dirtyFields.has(key);
+  dirtyFields.delete(key);
+  delete inputDrafts.value[key];
+
+  const trimmed = raw.trim();
+  if (trimmed === '') return;
+
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return;
+
+  const clamped = Math.max(1, Math.min(30, Math.round(parsed)));
+  if (wasDirty || clamped !== entry.sets.length) {
+    applyOptimisticSetCount(entry, clamped);
+    queueEntryPatch(entry.id, { targetSets: clamped });
+  }
+}
+
+function onStepTargetSets(entry: WorkoutEntryItem, nextSets: number) {
   const clamped = Math.max(1, Math.min(30, Math.round(nextSets)));
-  if (Number.isNaN(clamped)) return;
-  updateEntryField(entry, { targetSets: clamped });
+  if (Number.isNaN(clamped) || clamped === entry.sets.length) return;
+  const key = draftKey(entry.id, 'targetSets');
+  cancelFieldDebounce(key);
+  dirtyFields.delete(key);
+  delete inputDrafts.value[key];
+  applyOptimisticSetCount(entry, clamped);
+  queueEntryPatch(entry.id, { targetSets: clamped });
+}
+
+function flushEntryDrafts(entry: WorkoutEntryItem) {
+  const numericFields: NumericSetField[] = ['weightKg', 'reps', 'durationSec', 'distanceM'];
+  for (const field of numericFields) {
+    const key = draftKey(entry.id, field);
+    if (dirtyFields.has(key)) {
+      onPrimaryNumberCommit(entry, field);
+    }
+  }
+  const setsKey = draftKey(entry.id, 'targetSets');
+  if (dirtyFields.has(setsKey)) {
+    onTargetSetsCommit(entry);
+  }
+}
+
+async function flushAllPendingPatches() {
+  if (activeSession.value) {
+    for (const entry of activeSession.value.entries) {
+      flushEntryDrafts(entry);
+    }
+  }
+  while (entryInFlight.size > 0) {
+    await Promise.all(Array.from(entryInFlight.values()));
+  }
+}
+
+async function toggleEntryCompleted(entry: WorkoutEntryItem) {
+  if (!activeSession.value) return;
+  flushEntryDrafts(entry);
+  const nextCompleted = !isEntryCompleted(entry);
+  for (const s of entry.sets) {
+    s.completed = nextCompleted;
+  }
+  await queueEntryPatch(entry.id, { completed: nextCompleted });
 }
 
 async function handleDeleteEntry(entryId: number) {
   if (!activeSession.value) return;
+  const fields: EntryInputField[] = ['weightKg', 'reps', 'durationSec', 'distanceM', 'targetSets'];
+  for (const field of fields) {
+    const key = draftKey(entryId, field);
+    cancelFieldDebounce(key);
+    dirtyFields.delete(key);
+    delete inputDrafts.value[key];
+  }
+  entryPendingPatches.delete(entryId);
   try {
     await apiRequest(`/api/workouts/entries/${entryId}`, { method: 'DELETE' });
     activeSession.value.entries = activeSession.value.entries.filter((e) => e.id !== entryId);
@@ -564,12 +760,14 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
           </div>
 
           <div class="flex items-center gap-2.5">
-            <div
-              class="px-3.5 py-2 rounded-xl bg-slate-900 text-white font-mono text-lg sm:text-xl font-bold tabular-nums flex items-center gap-2"
-            >
-              <Clock class="w-4 h-4 text-emerald-400" />
-              <span>{{ formatTimerClock(liveElapsedSec) }}</span>
-            </div>
+            <WorkoutTimerClock
+              :status="activeSession.status"
+              :active-started-at="activeSession.activeStartedAt"
+              :accumulated-sec="activeSession.accumulatedSec"
+              :duration-sec="activeSession.durationSec"
+              :elapsed-sec="activeSession.elapsedSec"
+              :server-now-epoch="activeSession.serverNowEpoch"
+            />
 
             <button
               type="button"
@@ -793,17 +991,20 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                         }}
                       </span>
                       <input
-                        :value="primarySet(entry)!.weightKg ?? 0"
-                        @change="
+                        :value="getFieldInputValue(entry, 'weightKg')"
+                        @focus="onFieldFocus(entry, 'weightKg')"
+                        @input="
                           onPrimaryNumberInput(
                             entry,
                             'weightKg',
                             ($event.target as HTMLInputElement).value
                           )
                         "
-                        type="number"
-                        step="0.5"
-                        min="0"
+                        @blur="onPrimaryNumberCommit(entry, 'weightKg')"
+                        @keydown.enter="($event.target as HTMLInputElement).blur()"
+                        type="text"
+                        inputmode="decimal"
+                        autocomplete="off"
                         class="w-24 sm:w-28 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
                       />
                     </label>
@@ -813,17 +1014,20 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                         次数 (次)
                       </span>
                       <input
-                        :value="primarySet(entry)!.reps ?? 0"
-                        @change="
+                        :value="getFieldInputValue(entry, 'reps')"
+                        @focus="onFieldFocus(entry, 'reps')"
+                        @input="
                           onPrimaryNumberInput(
                             entry,
                             'reps',
                             ($event.target as HTMLInputElement).value
                           )
                         "
-                        type="number"
-                        step="1"
-                        min="0"
+                        @blur="onPrimaryNumberCommit(entry, 'reps')"
+                        @keydown.enter="($event.target as HTMLInputElement).blur()"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="off"
                         class="w-20 sm:w-24 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
                       />
                     </label>
@@ -836,17 +1040,20 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                         时长 (秒)
                       </span>
                       <input
-                        :value="primarySet(entry)!.durationSec ?? 0"
-                        @change="
+                        :value="getFieldInputValue(entry, 'durationSec')"
+                        @focus="onFieldFocus(entry, 'durationSec')"
+                        @input="
                           onPrimaryNumberInput(
                             entry,
                             'durationSec',
                             ($event.target as HTMLInputElement).value
                           )
                         "
-                        type="number"
-                        step="5"
-                        min="0"
+                        @blur="onPrimaryNumberCommit(entry, 'durationSec')"
+                        @keydown.enter="($event.target as HTMLInputElement).blur()"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="off"
                         class="w-28 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
                       />
                     </label>
@@ -859,17 +1066,20 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                         距离 (米)
                       </span>
                       <input
-                        :value="primarySet(entry)!.distanceM ?? 0"
-                        @change="
+                        :value="getFieldInputValue(entry, 'distanceM')"
+                        @focus="onFieldFocus(entry, 'distanceM')"
+                        @input="
                           onPrimaryNumberInput(
                             entry,
                             'distanceM',
                             ($event.target as HTMLInputElement).value
                           )
                         "
-                        type="number"
-                        step="50"
-                        min="0"
+                        @blur="onPrimaryNumberCommit(entry, 'distanceM')"
+                        @keydown.enter="($event.target as HTMLInputElement).blur()"
+                        type="text"
+                        inputmode="decimal"
+                        autocomplete="off"
                         class="w-24 sm:w-28 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
                       />
                     </label>
@@ -878,17 +1088,20 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                         时长 (秒)
                       </span>
                       <input
-                        :value="primarySet(entry)!.durationSec ?? 0"
-                        @change="
+                        :value="getFieldInputValue(entry, 'durationSec')"
+                        @focus="onFieldFocus(entry, 'durationSec')"
+                        @input="
                           onPrimaryNumberInput(
                             entry,
                             'durationSec',
                             ($event.target as HTMLInputElement).value
                           )
                         "
-                        type="number"
-                        step="5"
-                        min="0"
+                        @blur="onPrimaryNumberCommit(entry, 'durationSec')"
+                        @keydown.enter="($event.target as HTMLInputElement).blur()"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="off"
                         class="w-24 sm:w-28 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
                       />
                     </label>
@@ -903,28 +1116,31 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                       <button
                         type="button"
                         :disabled="entry.sets.length <= 1"
-                        @click="onChangeTargetSets(entry, entry.sets.length - 1)"
+                        @click="onStepTargetSets(entry, entry.sets.length - 1)"
                         class="px-2.5 py-2 text-slate-500 hover:bg-slate-100 disabled:opacity-35"
                       >
                         <Minus class="w-3.5 h-3.5" />
                       </button>
                       <input
-                        :value="entry.sets.length"
-                        @change="
-                          onChangeTargetSets(
+                        :value="getFieldInputValue(entry, 'targetSets')"
+                        @focus="onFieldFocus(entry, 'targetSets')"
+                        @input="
+                          onTargetSetsInput(
                             entry,
-                            Number(($event.target as HTMLInputElement).value)
+                            ($event.target as HTMLInputElement).value
                           )
                         "
-                        type="number"
-                        min="1"
-                        max="30"
+                        @blur="onTargetSetsCommit(entry)"
+                        @keydown.enter="($event.target as HTMLInputElement).blur()"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="off"
                         aria-label="组数"
                         class="w-10 text-center text-sm font-semibold text-slate-900 focus:outline-none tabular-nums"
                       />
                       <button
                         type="button"
-                        @click="onChangeTargetSets(entry, entry.sets.length + 1)"
+                        @click="onStepTargetSets(entry, entry.sets.length + 1)"
                         class="px-2.5 py-2 text-slate-500 hover:bg-slate-100"
                       >
                         <Plus class="w-3.5 h-3.5" />
