@@ -70,6 +70,39 @@ const addedPlanNotice = ref<{ planId: number; planName: string } | null>(null);
 
 const exerciseId = computed(() => Number(route.params.id));
 
+const backTarget = computed(() => {
+  const from = typeof route.query.from === 'string' ? route.query.from : '';
+  const sessionId =
+    typeof route.query.sessionId === 'string' && route.query.sessionId
+      ? route.query.sessionId
+      : undefined;
+  const phase =
+    typeof route.query.phase === 'string' && route.query.phase ? route.query.phase : undefined;
+
+  if (from === 'workout') {
+    const query: Record<string, string> = {};
+    if (sessionId) query.sessionId = sessionId;
+    if (phase) query.phase = phase;
+    return {
+      label: '返回当前训练',
+      isWorkout: true,
+      to: { path: '/workout', query },
+    };
+  }
+  if (from === 'workout-report' && sessionId) {
+    return {
+      label: '返回训练报告',
+      isWorkout: false,
+      to: { path: '/workout', query: { sessionId } },
+    };
+  }
+  return {
+    label: '返回动作库',
+    isWorkout: false,
+    to: '/exercises',
+  };
+});
+
 async function fetchDetail() {
   if (!Number.isFinite(exerciseId.value) || exerciseId.value <= 0) {
     errorMessage.value = '无效的动作 ID';
@@ -231,7 +264,7 @@ async function handleDeleteOrArchive() {
 
   try {
     await apiRequest(`/api/exercises/${exercise.value.id}`, { method: 'DELETE' });
-    router.push('/exercises');
+    router.push(backTarget.value.to);
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '删除失败';
   }
@@ -320,11 +353,16 @@ async function handleCreatePlanAndAdd() {
     <div class="flex flex-wrap items-center justify-between gap-3">
       <button
         type="button"
-        @click="router.push('/exercises')"
-        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200/80 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition"
+        @click="router.push(backTarget.to)"
+        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition"
+        :class="
+          backTarget.isWorkout
+            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+            : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+        "
       >
         <ArrowLeft class="w-4 h-4" />
-        返回动作库
+        {{ backTarget.label }}
       </button>
 
       <div v-if="exercise" class="flex flex-wrap items-center gap-2">

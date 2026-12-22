@@ -7,6 +7,7 @@ import {
   Film,
   Flame,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -17,6 +18,10 @@ import {
 } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
+import WorkoutEntryEditorModal, {
+  type EditorFocusField,
+  type EntryEditorSavePayload,
+} from '../components/WorkoutEntryEditorModal.vue';
 import WorkoutTimerClock from '../components/WorkoutTimerClock.vue';
 import { apiRequest } from '../lib/api';
 import {
@@ -87,6 +92,53 @@ const pickerCategory = ref<'all' | ExerciseCategory>('all');
 // Inline video modal
 const previewVideo = ref<{ name: string; url: string } | null>(null);
 
+// Mobile-friendly top-anchored parameter editor modal
+const editingEntryId = ref<number | null>(null);
+const editingEntryField = ref<EditorFocusField | null>(null);
+
+const editingEntry = computed<WorkoutEntryItem | null>(() => {
+  if (editingEntryId.value === null || !activeSession.value) return null;
+  return activeSession.value.entries.find((e) => e.id === editingEntryId.value) ?? null;
+});
+
+function openEntryEditor(entry: WorkoutEntryItem, field: EditorFocusField) {
+  flushEntryDrafts(entry);
+  editingEntryId.value = entry.id;
+  editingEntryField.value = field;
+}
+
+function closeEntryEditor() {
+  editingEntryId.value = null;
+  editingEntryField.value = null;
+}
+
+function handleSaveEntryEditor(payload: EntryEditorSavePayload) {
+  const entry = editingEntry.value;
+  if (!entry) return;
+  const patch: EntryPatch = { targetSets: payload.targetSets };
+  applyOptimisticSetCount(entry, payload.targetSets);
+  for (const s of entry.sets) {
+    if (payload.weightKg !== undefined) {
+      s.weightKg = payload.weightKg;
+      patch.weightKg = payload.weightKg;
+    }
+    if (payload.reps !== undefined) {
+      s.reps = payload.reps;
+      patch.reps = payload.reps;
+    }
+    if (payload.durationSec !== undefined) {
+      s.durationSec = payload.durationSec;
+      patch.durationSec = payload.durationSec;
+    }
+    if (payload.distanceM !== undefined) {
+      s.distanceM = payload.distanceM;
+      patch.distanceM = payload.distanceM;
+    }
+  }
+  closeEntryEditor();
+  queueEntryPatch(entry.id, patch);
+}
+
 function draftKey(entryId: number, field: EntryInputField): string {
   return `${entryId}:${field}`;
 }
@@ -103,6 +155,13 @@ function clearAllDraftsAndTimers() {
 onUnmounted(clearAllDraftsAndTimers);
 
 function pickInitialPhase(sess: WorkoutSession): ExerciseCategory {
+  const phaseParam = route.query.phase;
+  if (
+    typeof phaseParam === 'string' &&
+    (EXERCISE_CATEGORIES as readonly string[]).includes(phaseParam)
+  ) {
+    return phaseParam as ExerciseCategory;
+  }
   for (const cat of EXERCISE_CATEGORIES) {
     if (sess.entries.some((e) => e.exercise.category === cat)) {
       return cat;
@@ -951,7 +1010,15 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                     <span class="hidden sm:inline">视频</span>
                   </button>
                   <RouterLink
-                    :to="`/exercises/${entry.exercise.id}`"
+                    :to="{
+                      path: `/exercises/${entry.exercise.id}`,
+                      query: {
+                        from: 'workout',
+                        sessionId: String(activeSession.id),
+                        phase: activePhaseFilter,
+                      },
+                    }"
+                    @click="flushEntryDrafts(entry)"
                     title="查看动作详情"
                     class="p-1.5 rounded-lg text-slate-400 hover:text-emerald-700 hover:bg-slate-100 transition"
                   >
@@ -968,13 +1035,119 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                 </div>
               </div>
 
-              <!-- Quick Metric Inputs (Formatted per exercise.metricType) -->
+              <!-- Quick Metric Inputs (Mobile: tap to open top-anchored editor above keyboard; Desktop: inline inputs) -->
               <div
                 v-if="primarySet(entry)"
                 @click.stop
-                class="mt-3 pt-3 border-t border-slate-200/70 flex flex-wrap items-end justify-between gap-3 cursor-default"
+                class="mt-3 pt-3 border-t border-slate-200/70 cursor-default"
               >
-                <div class="flex flex-wrap items-end gap-2.5 flex-1">
+                <!-- Mobile Tappable Parameter Bar -->
+                <div class="sm:hidden flex items-stretch gap-2">
+                  <template
+                    v-if="
+                      entry.exercise.metricType === 'weighted_reps' ||
+                      entry.exercise.metricType === 'bodyweight_reps'
+                    "
+                  >
+                    <button
+                      type="button"
+                      @click="openEntryEditor(entry, 'weightKg')"
+                      class="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-slate-50 active:bg-emerald-50 border border-slate-200/90 text-left transition"
+                    >
+                      <span class="block text-[10px] font-medium text-slate-400">
+                        {{ entry.exercise.metricType === 'weighted_reps' ? '重量' : '附加负重' }}
+                      </span>
+                      <span class="block text-sm font-bold text-slate-900 tabular-nums truncate">
+                        {{ primarySet(entry)!.weightKg ?? 0 }}
+                        <span class="text-[11px] font-normal text-slate-500">kg</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      @click="openEntryEditor(entry, 'reps')"
+                      class="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-slate-50 active:bg-emerald-50 border border-slate-200/90 text-left transition"
+                    >
+                      <span class="block text-[10px] font-medium text-slate-400">次数</span>
+                      <span class="block text-sm font-bold text-slate-900 tabular-nums truncate">
+                        {{ primarySet(entry)!.reps ?? 0 }}
+                        <span class="text-[11px] font-normal text-slate-500">次</span>
+                      </span>
+                    </button>
+                  </template>
+
+                  <template v-else-if="entry.exercise.metricType === 'duration'">
+                    <button
+                      type="button"
+                      @click="openEntryEditor(entry, 'durationSec')"
+                      class="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-slate-50 active:bg-emerald-50 border border-slate-200/90 text-left transition"
+                    >
+                      <span class="block text-[10px] font-medium text-slate-400">时长</span>
+                      <span class="block text-sm font-bold text-slate-900 tabular-nums truncate">
+                        {{ primarySet(entry)!.durationSec ?? 0 }}
+                        <span class="text-[11px] font-normal text-slate-500">秒</span>
+                      </span>
+                    </button>
+                  </template>
+
+                  <template v-else>
+                    <button
+                      type="button"
+                      @click="openEntryEditor(entry, 'distanceM')"
+                      class="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-slate-50 active:bg-emerald-50 border border-slate-200/90 text-left transition"
+                    >
+                      <span class="block text-[10px] font-medium text-slate-400">距离</span>
+                      <span class="block text-sm font-bold text-slate-900 tabular-nums truncate">
+                        {{ primarySet(entry)!.distanceM ?? 0 }}
+                        <span class="text-[11px] font-normal text-slate-500">米</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      @click="openEntryEditor(entry, 'durationSec')"
+                      class="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-slate-50 active:bg-emerald-50 border border-slate-200/90 text-left transition"
+                    >
+                      <span class="block text-[10px] font-medium text-slate-400">时长</span>
+                      <span class="block text-sm font-bold text-slate-900 tabular-nums truncate">
+                        {{ primarySet(entry)!.durationSec ?? 0 }}
+                        <span class="text-[11px] font-normal text-slate-500">秒</span>
+                      </span>
+                    </button>
+                  </template>
+
+                  <button
+                    type="button"
+                    @click="openEntryEditor(entry, 'targetSets')"
+                    class="w-18 px-2.5 py-2 rounded-xl bg-slate-50 active:bg-emerald-50 border border-slate-200/90 text-left shrink-0 transition"
+                  >
+                    <span class="block text-[10px] font-medium text-slate-400">组数</span>
+                    <span class="block text-sm font-bold text-slate-900 tabular-nums">
+                      {{ entry.sets.length }}
+                      <span class="text-[11px] font-normal text-slate-500">组</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    @click="
+                      openEntryEditor(
+                        entry,
+                        entry.exercise.metricType === 'duration'
+                          ? 'durationSec'
+                          : entry.exercise.metricType === 'distance_duration'
+                            ? 'distanceM'
+                            : 'weightKg'
+                      )
+                    "
+                    aria-label="修改训练参数"
+                    class="px-2.5 py-2 rounded-xl bg-emerald-50 active:bg-emerald-100 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0 transition"
+                  >
+                    <Pencil class="w-4 h-4" />
+                  </button>
+                </div>
+
+                <!-- Desktop Inline Inputs -->
+                <div class="hidden sm:flex flex-wrap items-end gap-2.5 flex-1">
                   <!-- weighted_reps / bodyweight_reps -->
                   <template
                     v-if="
@@ -1323,7 +1496,13 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
                 {{ EXERCISE_CATEGORY_LABELS[entry.exercise.category] }}
               </span>
               <RouterLink
-                :to="`/exercises/${entry.exercise.id}`"
+                :to="{
+                  path: `/exercises/${entry.exercise.id}`,
+                  query: {
+                    from: 'workout-report',
+                    sessionId: String(reportSession.id),
+                  },
+                }"
                 class="font-medium text-sm text-slate-900 hover:text-emerald-700 truncate"
               >
                 {{ entry.exercise.name }}
@@ -1466,6 +1645,14 @@ function formatEntryReportSummary(entry: WorkoutEntryItem): string {
         </div>
       </div>
     </div>
+
+    <!-- Mobile Top-Anchored Parameter Editor Modal -->
+    <WorkoutEntryEditorModal
+      :entry="editingEntry"
+      :initial-field="editingEntryField"
+      @close="closeEntryEditor"
+      @save="handleSaveEntryEditor"
+    />
 
     <!-- Inline Video Preview Modal -->
     <div
