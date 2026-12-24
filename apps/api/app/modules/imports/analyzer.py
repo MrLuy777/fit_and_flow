@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -13,6 +14,7 @@ from app.modules.exercises.service import (
     MUSCLE_GROUPS,
 )
 from app.modules.imports.asr import format_transcript_timeline
+from app.utils.ai_http import post_ai_json
 
 CATEGORY_ALIASES: dict[str, str] = {
     "warmup": "warmup",
@@ -330,42 +332,98 @@ def _build_user_prompt(
 def _call_openai_text(
     user_prompt: str, cfg: AIConfig, system_prompt: str = SYSTEM_PROMPT
 ) -> str:
-    with httpx.Client(timeout=180.0) as client:
-        res = client.post(
-            f"{cfg.base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {cfg.api_key}"},
-            json={
-                "model": cfg.model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.2,
-            },
-        )
-        res.raise_for_status()
-        data = res.json()
-        choices = data.get("choices") or []
-        return str((choices[0].get("message") or {}).get("content") or "")
+    data = post_ai_json(
+        f"{cfg.base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {cfg.api_key}"},
+        json_body={
+            "model": cfg.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.2,
+        },
+        timeout_sec=180.0,
+        client_factory=httpx.Client,
+    )
+    choices = data.get("choices") or []
+    return str((choices[0].get("message") or {}).get("content") or "")
 
 
 def _call_gemini_text(
     user_prompt: str, cfg: AIConfig, system_prompt: str = SYSTEM_PROMPT
 ) -> str:
-    with httpx.Client(timeout=180.0) as client:
-        res = client.post(
-            f"{cfg.base_url}/v1beta/models/{cfg.model}:generateContent?key={cfg.api_key}",
-            json={
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": [{"parts": [{"text": user_prompt}]}],
-                "generationConfig": {"responseMimeType": "application/json"},
-            },
-        )
-        res.raise_for_status()
-        data = res.json()
-        candidates = data.get("candidates") or []
-        parts = (candidates[0].get("content") or {}).get("parts") or []
-        return str(parts[0].get("text") or "")
+    data = post_ai_json(
+        f"{cfg.base_url}/v1beta/models/{cfg.model}:generateContent?key={cfg.api_key}",
+        json_body={
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"parts": [{"text": user_prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json"},
+        },
+        timeout_sec=180.0,
+        client_factory=httpx.Client,
+    )
+    candidates = data.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    return str(parts[0].get("text") or "")
+
+
+def test_ai_connection(
+    settings: Settings,
+    *,
+    provider: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> dict[str, Any]:
+    """Run a tiny connectivity check against the configured or overridden AI provider."""
+    base_cfg = None
+    try:
+        base_cfg = load_ai_config(settings)
+    except AIConfigMissingError:
+        if not api_key and not (provider == "openai" and base_url and _is_local_base_url(base_url)):
+            raise
+
+    eff_provider = (provider or (base_cfg.provider if base_cfg else "openai")).strip().lower()
+    if eff_provider not in ("gemini", "openai"):
+        eff_provider = "openai"
+
+    eff_key = (api_key.strip() if api_key else "") or (base_cfg.api_key if base_cfg else "")
+    eff_base_url = (base_url.strip() if base_url is not None else (base_cfg.base_url if base_cfg else ""))
+    eff_model = (model.strip() if model is not None else (base_cfg.model if base_cfg else ""))
+
+    if eff_provider == "openai" and not eff_key and eff_base_url and _is_local_base_url(eff_base_url):
+        eff_key = "local-llm"
+    if not eff_key:
+        raise AIConfigMissingError("请先填写 API Key 再测试连接")
+
+    if eff_provider == "gemini":
+        eff_model = eff_model or "gemini-2.5-flash"
+        eff_base_url = (eff_base_url or "https://generativelanguage.googleapis.com").rstrip("/")
+    else:
+        eff_model = eff_model or "gpt-4o-mini"
+        eff_base_url = (eff_base_url or "https://api.openai.com/v1").rstrip("/")
+
+    cfg = AIConfig(
+        provider=eff_provider,
+        api_key=eff_key,
+        model=eff_model,
+        base_url=eff_base_url,
+    )
+    t0 = time.monotonic()
+    reply = _call_llm_text(
+        "请返回JSON：{\"status\":\"ok\"}",
+        cfg,
+        system_prompt="你是一个连通性测试接口，仅输出 JSON：{\"status\":\"ok\"}",
+    )
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    return {
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "baseUrl": cfg.base_url,
+        "latencyMs": latency_ms,
+        "reply": reply.strip()[:120],
+    }
 
 
 def _call_llm_text(

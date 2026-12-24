@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { Bot, X } from 'lucide-vue-next';
+import { Bot, CheckCircle2, Loader2, Wifi, X } from 'lucide-vue-next';
 import { ref, watch } from 'vue';
-import { updateImportConfig } from '../modules/ai-import/api';
+import { testImportConfig, updateImportConfig } from '../modules/ai-import/api';
 import type { ImportConfigStatus } from '../types/api';
 
 const props = defineProps<{
@@ -19,6 +19,8 @@ const apiKey = ref('');
 const model = ref('');
 const baseUrl = ref('');
 const saving = ref(false);
+const testing = ref(false);
+const testResult = ref<string | null>(null);
 const errorMessage = ref<string | null>(null);
 
 watch(
@@ -29,9 +31,29 @@ watch(
     model.value = props.config.model;
     baseUrl.value = props.config.baseUrl;
     apiKey.value = '';
+    testResult.value = null;
     errorMessage.value = null;
   }
 );
+
+async function handleTestConnection() {
+  testing.value = true;
+  testResult.value = null;
+  errorMessage.value = null;
+  try {
+    const res = await testImportConfig({
+      provider: provider.value,
+      model: model.value.trim(),
+      baseUrl: baseUrl.value.trim(),
+      ...(apiKey.value.trim() ? { apiKey: apiKey.value.trim() } : {}),
+    });
+    testResult.value = `连接成功（${res.provider} / ${res.model}，耗时 ${res.latencyMs}ms）`;
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : '连接测试失败';
+  } finally {
+    testing.value = false;
+  }
+}
 
 async function handleSave() {
   saving.value = true;
@@ -102,6 +124,14 @@ async function handleClearAiKey() {
         class="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs"
       >
         {{ errorMessage }}
+      </div>
+
+      <div
+        v-if="testResult"
+        class="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-1.5"
+      >
+        <CheckCircle2 class="w-3.5 h-3.5 shrink-0" />
+        <span>{{ testResult }}</span>
       </div>
 
       <div class="space-y-3.5">
@@ -185,21 +215,33 @@ async function handleClearAiKey() {
         </div>
       </div>
 
-      <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
         <button
           type="button"
-          @click="emit('close')"
-          class="px-4 py-2 rounded-xl border border-slate-200 text-sm text-slate-600 hover:bg-slate-50"
+          :disabled="testing || saving"
+          @click="handleTestConnection"
+          class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
         >
-          取消
+          <Loader2 v-if="testing" class="w-3.5 h-3.5 animate-spin" />
+          <Wifi v-else class="w-3.5 h-3.5 text-emerald-600" />
+          <span>{{ testing ? '测试中...' : '测试 AI 连接' }}</span>
         </button>
-        <button
-          type="submit"
-          :disabled="saving"
-          class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-45"
-        >
-          {{ saving ? '保存中...' : '保存配置' }}
-        </button>
+        <div class="flex gap-2">
+          <button
+            type="button"
+            @click="emit('close')"
+            class="px-4 py-2 rounded-xl border border-slate-200 text-sm text-slate-600 hover:bg-slate-50"
+          >
+            取消
+          </button>
+          <button
+            type="submit"
+            :disabled="saving"
+            class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-45"
+          >
+            {{ saving ? '保存中...' : '保存配置' }}
+          </button>
+        </div>
       </div>
     </form>
   </div>

@@ -11,9 +11,16 @@ import {
 } from 'lucide-vue-next';
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
+import WeightTrendChart from '../components/WeightTrendChart.vue';
 import { apiRequest } from '../lib/api';
+import { deleteBodyWeight, listBodyWeights } from '../lib/diet';
 import { formatDuration, formatTimerClock, getLocalTodayDate } from '../lib/fitness';
-import type { WorkoutSessionSummary } from '../types/api';
+import type {
+  BodyWeightHistory,
+  BodyWeightItem,
+  WeightRange,
+  WorkoutSessionSummary,
+} from '../types/api';
 
 interface CalendarDayCell {
   dateStr: string;
@@ -32,6 +39,10 @@ const selectedDate = ref(todayStr);
 const loading = ref(true);
 const errorMessage = ref<string | null>(null);
 const monthSessions = ref<WorkoutSessionSummary[]>([]);
+
+const weightRange = ref<WeightRange>('30d');
+const weightHistory = ref<BodyWeightHistory | null>(null);
+const loadingWeights = ref(false);
 
 const monthKey = computed(
   () => `${currentYear.value}-${String(currentMonth.value).padStart(2, '0')}`
@@ -53,8 +64,32 @@ async function fetchMonthSessions() {
   }
 }
 
-onMounted(fetchMonthSessions);
+async function loadWeights() {
+  loadingWeights.value = true;
+  try {
+    weightHistory.value = await listBodyWeights(weightRange.value);
+  } catch {
+    // keep training stats usable if weight query fails
+  } finally {
+    loadingWeights.value = false;
+  }
+}
+
+async function handleDeleteWeight(item: BodyWeightItem) {
+  try {
+    await deleteBodyWeight(item.id);
+    await loadWeights();
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : '删除体重记录失败';
+  }
+}
+
+onMounted(() => {
+  fetchMonthSessions();
+  loadWeights();
+});
 watch(monthKey, fetchMonthSessions);
+watch(weightRange, loadWeights);
 
 function prevMonth() {
   if (currentMonth.value === 1) {
@@ -448,5 +483,14 @@ function selectCell(cell: CalendarDayCell) {
         </div>
       </div>
     </div>
+
+    <!-- Full Body Weight History Chart -->
+    <WeightTrendChart
+      :history="weightHistory"
+      :active-range="weightRange"
+      :loading="loadingWeights"
+      @change-range="weightRange = $event"
+      @delete-weight="handleDeleteWeight"
+    />
   </div>
 </template>

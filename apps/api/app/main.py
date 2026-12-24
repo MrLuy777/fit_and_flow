@@ -9,7 +9,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
 from app.db import get_connection, init_database
+from app.modules.diet.router import router as diet_router
 from app.modules.exercises.router import router as exercises_router
+from app.modules.foods.router import router as foods_router
 from app.modules.imports.router import router as imports_router
 from app.modules.plans.router import router as plans_router
 from app.modules.system.router import router as system_router
@@ -77,6 +79,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     # Mount modular API routers
     app.include_router(system_router)
+    app.include_router(diet_router)
+    app.include_router(foods_router)
     app.include_router(tasks_router)
     app.include_router(exercises_router)
     app.include_router(imports_router)

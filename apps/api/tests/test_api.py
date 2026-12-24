@@ -922,3 +922,442 @@ def test_training_plans_and_timed_workout_lifecycle(tmp_path: Path, monkeypatch)
         assert nov_sessions == []
 
 
+def test_food_nutrition_label_image_auto_import_and_diet_logging(tmp_path: Path, monkeypatch):
+    def fake_vision_call(image_b64: str, mime_type: str, user_prompt: str, cfg):
+        assert len(image_b64) > 0
+        assert mime_type == "image/png"
+        return """{
+            "name": "高蛋白黑麦脆片",
+            "brand": "谷物工坊",
+            "category": "snack",
+            "basisType": "per_100g",
+            "basisAmount": 100,
+            "basisUnit": "g",
+            "servingSize": 40,
+            "servingUnit": "袋",
+            "energyKj": 1673.6,
+            "calories": null,
+            "proteinG": 22.5,
+            "fatG": 6.0,
+            "carbsG": 55.0,
+            "fiberG": 8.4,
+            "sugarG": 2.1,
+            "sodiumMg": 310,
+            "extraNutrients": [{"name": "钙", "value": "120mg", "nrv": "15%"}],
+            "notes": "每100g含1673.6kJ"
+        }"""
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key")
+    monkeypatch.setattr("app.modules.foods.analyzer._call_gemini_vision", fake_vision_call)
+    monkeypatch.setattr("app.modules.foods.analyzer._call_openai_vision", fake_vision_call)
+
+    with _make_client(tmp_path) as client:
+        # Import food from label photo with autoLog=true
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 256
+        res = client.post(
+            "/api/foods/import-image",
+            files={"file": ("nutrition_label.png", png_bytes, "image/png")},
+            data={
+                "autoLog": "true",
+                "logDate": "2026-12-24",
+                "mealType": "snack",
+            },
+        )
+        assert res.status_code == 201
+        payload = res.json()["data"]
+        food = payload["food"]
+        log = payload["dietLog"]
+
+        assert food["name"] == "高蛋白黑麦脆片"
+        assert food["brand"] == "谷物工坊"
+        assert food["category"] == "snack"
+        # 400 kcal >= 380 -> inferred red traffic light
+        assert food["trafficLight"] == "red"
+        assert food["energyKj"] == 1673.6
+        # 1673.6 / 4.184 = 400.0 kcal
+        assert food["calories"] == 400.0
+        assert food["proteinG"] == 22.5
+        assert food["eatCount"] == 1
+        assert food["hasImage"] is True
+
+        # Update traffic light to green & test trafficLight query filter
+        patched_food = client.patch(
+            f"/api/foods/{food['id']}",
+            json={"trafficLight": "green"},
+        ).json()["data"]
+        assert patched_food["trafficLight"] == "green"
+        assert len(client.get("/api/foods?trafficLight=green").json()["data"]) == 1
+        assert len(client.get("/api/foods?trafficLight=red").json()["data"]) == 0
+
+        # Image file exists & is served
+        foods_dir = tmp_path / "uploads" / "foods"
+        assert len(list(foods_dir.iterdir())) == 1
+        img_res = client.get(food["imageUrl"])
+        assert img_res.status_code == 200
+        assert img_res.content == png_bytes
+
+        # Auto-logged entry uses 100g basis -> 400 kcal
+        assert log is not None
+        assert log["logDate"] == "2026-12-24"
+        assert log["mealType"] == "snack"
+        assert log["amount"] == 100.0
+        assert log["calories"] == 400.0
+        assert log["proteinG"] == 22.5
+
+        # Update diet log amount to 50g -> macros scale by 0.5
+        patched_log = client.patch(
+            f"/api/diet/logs/{log['id']}",
+            json={"amount": 50.0, "mealType": "breakfast"},
+        ).json()["data"]
+        assert patched_log["mealType"] == "breakfast"
+        assert patched_log["calories"] == 200.0
+        assert patched_log["proteinG"] == 11.2 or patched_log["proteinG"] == 11.3
+
+        # Update daily goals and check summary
+        goals_res = client.put(
+            "/api/diet/goals",
+            json={
+                "caloriesTarget": 1800,
+                "proteinGTarget": 140,
+                "carbsGTarget": 200,
+                "fatGTarget": 55,
+            },
+        )
+        assert goals_res.status_code == 200
+
+        summary = client.get("/api/diet/summary?date=2026-12-24").json()["data"]
+        assert summary["goals"]["caloriesTarget"] == 1800.0
+        assert summary["totals"]["calories"] == 200.0
+        assert len(summary["weeklyTrend"]) == 7
+        assert summary["weeklyTrend"][-1]["date"] == "2026-12-24"
+        assert summary["weeklyTrend"][-1]["calories"] == 200.0
+
+        # Delete food -> removes uploaded image file, keeps diet_logs snapshot
+        del_res = client.delete(f"/api/foods/{food['id']}")
+        assert del_res.status_code == 200
+        assert list(foods_dir.iterdir()) == []
+
+        summary_after = client.get("/api/diet/summary?date=2026-12-24").json()["data"]
+        assert len(summary_after["logs"]) == 1
+        assert summary_after["logs"][0]["foodName"] == "高蛋白黑麦脆片"
+        assert summary_after["logs"][0]["foodId"] is None
+
+
+def test_food_image_import_error_cleans_up_uploaded_file(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with _make_client(tmp_path) as client:
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 128
+        res = client.post(
+            "/api/foods/import-image",
+            files={"file": ("label.png", png_bytes, "image/png")},
+        )
+        assert res.status_code == 400
+        foods_dir = tmp_path / "uploads" / "foods"
+        assert not foods_dir.exists() or list(foods_dir.iterdir()) == []
+
+
+def test_body_weights_and_per_kg_macro_plan_calculation(tmp_path: Path):
+    with _make_client(tmp_path) as client:
+        # 1. Log weight history across different time scales
+        w1 = client.post(
+            "/api/diet/weights",
+            json={"logDate": "2026-10-01", "weightKg": 74.0},
+        )
+        assert w1.status_code == 201
+        w2 = client.post(
+            "/api/diet/weights",
+            json={"logDate": "2026-12-10", "weightKg": 72.0},
+        )
+        assert w2.status_code == 201
+        # Upsert same day weight
+        client.post(
+            "/api/diet/weights",
+            json={"logDate": "2026-12-24", "weightKg": 70.5},
+        )
+        w3 = client.post(
+            "/api/diet/weights",
+            json={"logDate": "2026-12-24", "weightKg": 70.0},
+        ).json()["data"]
+        assert w3["weightKg"] == 70.0
+
+        # Query 7d / 15d / 30d / all ranges
+        res_7d = client.get("/api/diet/weights?range=7d&endDate=2026-12-24").json()["data"]
+        assert len(res_7d["items"]) == 1
+        assert res_7d["latest"]["weightKg"] == 70.0
+        assert res_7d["latest"]["deltaKg"] == -2.0
+
+        res_15d = client.get("/api/diet/weights?range=15d&endDate=2026-12-24").json()["data"]
+        assert len(res_15d["items"]) == 2
+        assert res_15d["stats"]["changeKg"] == -2.0
+
+        res_30d = client.get("/api/diet/weights?range=30d&endDate=2026-12-24").json()["data"]
+        assert len(res_30d["items"]) == 2
+        assert res_30d["stats"]["changeKg"] == -2.0
+
+        res_all = client.get("/api/diet/weights?range=all").json()["data"]
+        assert len(res_all["items"]) == 3
+        assert res_all["stats"]["minKg"] == 70.0
+        assert res_all["stats"]["maxKg"] == 74.0
+        assert res_all["stats"]["changeKg"] == -4.0
+
+        # 2. Customize per-kg macro plan (2.0P / 2.5C / 0.7F at 70.0 kg -> 140P, 175C, 49F, 1701 kcal)
+        plan_res = client.put(
+            "/api/diet/goals",
+            json={
+                "planName": "减脂冲刺",
+                "useWeightPlan": True,
+                "proteinPerKg": 2.0,
+                "carbsPerKg": 2.5,
+                "fatPerKg": 0.7,
+            },
+        )
+        assert plan_res.status_code == 200
+        goals = plan_res.json()["data"]
+        assert goals["planName"] == "减脂冲刺"
+        assert goals["basedOnWeightKg"] == 70.0
+        assert goals["proteinGTarget"] == 140.0
+        assert goals["carbsGTarget"] == 175.0
+        assert goals["fatGTarget"] == 49.0
+        assert goals["caloriesTarget"] == 1701.0
+
+        # 3. Logging a new weight automatically updates daily macro/calorie targets
+        w4 = client.post(
+            "/api/diet/weights",
+            json={"logDate": "2026-12-25", "weightKg": 68.0},
+        ).json()["data"]
+        summary = client.get("/api/diet/summary?date=2026-12-25").json()["data"]
+        assert summary["currentWeight"]["weightKg"] == 68.0
+        assert summary["goals"]["basedOnWeightKg"] == 68.0
+        assert summary["goals"]["proteinGTarget"] == 136.0
+        assert summary["goals"]["carbsGTarget"] == 170.0
+        assert summary["goals"]["fatGTarget"] == 47.6
+        assert summary["goals"]["caloriesTarget"] == 1652.0
+
+        # 4. Delete weight entry
+        del_res = client.delete(f"/api/diet/weights/{w4['id']}")
+        assert del_res.status_code == 200
+        after = client.get("/api/diet/summary?date=2026-12-25").json()["data"]
+        assert after["currentWeight"]["weightKg"] == 70.0
+
+
+def test_diet_ai_image_estimate_text_parse_and_batch_log(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key")
+
+    def fake_meal_vision(image_b64: str, mime_type: str, user_prompt: str, cfg, system_prompt: str = ""):
+        return """{
+            "items": [
+                {
+                    "foodName": "香煎鸡胸肉",
+                    "amount": 150,
+                    "unit": "g",
+                    "calories": 215,
+                    "proteinG": 35,
+                    "fatG": 5.5,
+                    "carbsG": 2,
+                    "notes": "约一掌心"
+                },
+                {
+                    "foodName": "白米饭",
+                    "amount": 150,
+                    "unit": "g",
+                    "calories": 174,
+                    "proteinG": 3.9,
+                    "fatG": 0.4,
+                    "carbsG": 38.7,
+                    "notes": "约一平碗"
+                }
+            ],
+            "summaryNotes": "高蛋白均衡午餐"
+        }"""
+
+    monkeypatch.setattr("app.modules.diet.analyzer._call_gemini_vision", fake_meal_vision)
+    monkeypatch.setattr("app.modules.diet.analyzer._call_openai_vision", fake_meal_vision)
+
+    with _make_client(tmp_path) as client:
+        # 1. Seed a food in the personal library ("即食燕麦片")
+        oat = client.post(
+            "/api/foods",
+            json={
+                "name": "即食燕麦片",
+                "category": "grain",
+                "basisType": "per_100g",
+                "basisAmount": 100,
+                "basisUnit": "g",
+                "calories": 380,
+                "proteinG": 15,
+                "fatG": 7,
+                "carbsG": 60,
+            },
+        ).json()["data"]
+
+        # 2. Test AI meal image estimation
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 128
+        est_res = client.post(
+            "/api/diet/ai-estimate-image",
+            files={"file": ("lunch.png", png_bytes, "image/png")},
+            data={"hintText": "一碗米饭配鸡胸"},
+        )
+        assert est_res.status_code == 200
+        est_data = est_res.json()["data"]
+        assert len(est_data["items"]) == 2
+        assert est_data["items"][0]["foodName"] == "香煎鸡胸肉"
+        assert est_data["summaryNotes"] == "高蛋白均衡午餐"
+
+        # 3. Test AI natural language parsing: library-first + fallback estimation
+        def fake_text_llm(user_prompt: str, cfg, system_prompt: str = ""):
+            assert f"id={oat['id']}" in user_prompt
+            assert "燕麦120g 火腿200g" in user_prompt
+            return f"""{{
+                "items": [
+                    {{
+                        "matchedFoodId": {oat['id']},
+                        "foodName": "即食燕麦片",
+                        "amount": 120,
+                        "unit": "g",
+                        "calories": 100,
+                        "proteinG": 1,
+                        "fatG": 1,
+                        "carbsG": 1
+                    }},
+                    {{
+                        "matchedFoodId": null,
+                        "foodName": "火腿",
+                        "amount": 200,
+                        "unit": "g",
+                        "calories": 330,
+                        "proteinG": 28,
+                        "fatG": 20,
+                        "carbsG": 8,
+                        "notes": "标准火腿估算"
+                    }}
+                ]
+            }}"""
+
+        monkeypatch.setattr("app.modules.diet.analyzer._call_llm_text", fake_text_llm)
+
+        parse_res = client.post(
+            "/api/diet/ai-parse-text",
+            json={"text": "燕麦120g 火腿200g"},
+        )
+        assert parse_res.status_code == 200
+        parsed_items = parse_res.json()["data"]["items"]
+        assert len(parsed_items) == 2
+
+        # Library item macros must be deterministically computed from food row (1.2x of 380/15/7/60)
+        assert parsed_items[0]["source"] == "library"
+        assert parsed_items[0]["foodId"] == oat["id"]
+        assert parsed_items[0]["calories"] == 456.0
+        assert parsed_items[0]["proteinG"] == 18.0
+        assert parsed_items[0]["carbsG"] == 72.0
+
+        # Non-library item uses AI estimate
+        assert parsed_items[1]["source"] == "ai_estimate"
+        assert parsed_items[1]["foodId"] is None
+        assert parsed_items[1]["calories"] == 330.0
+
+        # 4. Batch log both items to breakfast (mark 火腿 with saveToLibrary=True)
+        parsed_items[1]["saveToLibrary"] = True
+        batch_res = client.post(
+            "/api/diet/logs/batch",
+            json={
+                "logDate": "2026-12-24",
+                "mealType": "breakfast",
+                "items": parsed_items,
+            },
+        )
+        assert batch_res.status_code == 201
+        assert len(batch_res.json()["data"]) == 2
+
+        summary = client.get("/api/diet/summary?date=2026-12-24").json()["data"]
+        assert summary["totals"]["calories"] == 786.0
+        assert len(summary["logs"]) == 2
+        assert summary["logs"][0]["mealType"] == "breakfast"
+
+        foods = client.get("/api/foods").json()["data"]
+        oat_after = next(f for f in foods if f["id"] == oat["id"])
+        assert oat_after["eatCount"] == 1
+        ham = next(f for f in foods if f["name"] == "火腿")
+        assert ham["basisType"] == "per_100g"
+        assert ham["calories"] == 165.0
+        assert ham["proteinG"] == 14.0
+        assert ham["eatCount"] == 1
+
+
+def test_ai_http_retries_on_disconnect_and_config_test_endpoint(tmp_path: Path, monkeypatch):
+    import httpx
+    from app.utils.ai_http import AIConnectionError, post_ai_json
+
+    attempts = [0]
+
+    class FakeResponse:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.headers = {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError(
+                    "err",
+                    request=httpx.Request("POST", "https://example.com"),
+                    response=httpx.Response(self.status_code),
+                )
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            assert kwargs.get("http2") is False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            assert headers and headers.get("Connection") == "close"
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+            if attempts[0] == 2:
+                return FakeResponse(503, {})
+            return FakeResponse(200, {"candidates": [{"content": {"parts": [{"text": "{\"status\":\"ok\"}"}]}}]})
+
+    monkeypatch.setattr("app.utils.ai_http.httpx.Client", FakeClient)
+    monkeypatch.setattr("app.utils.ai_http.time.sleep", lambda _s: None)
+
+    result = post_ai_json("https://example.com/test", json_body={"hello": "world"}, max_attempts=3)
+    assert attempts[0] == 3
+    assert "candidates" in result
+
+    # Test /api/imports/config/test endpoint succeeds via retry helper
+    with _make_client(tmp_path) as client:
+        attempts[0] = 0
+        test_res = client.post(
+            "/api/imports/config/test",
+            json={"provider": "gemini", "apiKey": "fake-key", "model": "gemini-2.5-flash"},
+        )
+        assert test_res.status_code == 200
+        assert test_res.json()["data"]["provider"] == "gemini"
+
+    # Exhausting all attempts raises AIConnectionError
+    class AlwaysDisconnectClient(FakeClient):
+        def post(self, url, headers=None, json=None):
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+    monkeypatch.setattr("app.utils.ai_http.httpx.Client", AlwaysDisconnectClient)
+    try:
+        post_ai_json("https://example.com/fail", json_body={}, max_attempts=2)
+        assert False, "Expected AIConnectionError"
+    except AIConnectionError as exc:
+        assert "已自动重试 2 次" in str(exc)
+
+
+
+
+
+

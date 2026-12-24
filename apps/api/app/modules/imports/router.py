@@ -31,6 +31,7 @@ from app.modules.imports.analyzer import (
     analyze_range_to_single_exercise,
     get_public_ai_config,
     save_ai_config,
+    test_ai_connection,
 )
 from app.modules.imports.bilibili import extract_bilibili_url
 from app.modules.imports.service import (
@@ -143,6 +144,25 @@ def update_import_config(payload: UpdateImportConfigRequest, request: Request):
         )
 
     return ok_response(get_public_ai_config(settings))
+
+
+@router.post("/config/test")
+def test_import_config(payload: UpdateImportConfigRequest, request: Request):
+    settings = request.app.state.settings
+    data = payload.model_dump(exclude_unset=True)
+    try:
+        res = test_ai_connection(
+            settings,
+            provider=data.get("provider"),
+            api_key=data.get("apiKey") if "apiKey" in data and data.get("apiKey") else None,
+            model=data.get("model"),
+            base_url=data.get("baseUrl"),
+        )
+        return ok_response(res)
+    except AIConfigMissingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"连接测试失败：{exc}") from exc
 
 
 @router.get("")

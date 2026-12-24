@@ -86,6 +86,24 @@ export function updateImportConfig(payload: {
   });
 }
 
+export function testImportConfig(payload: {
+  provider?: 'gemini' | 'openai';
+  apiKey?: string;
+  model?: string;
+  baseUrl?: string;
+}) {
+  return apiRequest<{
+    provider: string;
+    model: string;
+    baseUrl: string;
+    latencyMs: number;
+    reply: string;
+  }>('/api/imports/config/test', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function createDraft(
   importId: number,
   payload: {

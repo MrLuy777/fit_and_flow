@@ -23,6 +23,10 @@ class Settings:
         return self.data_dir / "uploads" / "imports"
 
     @property
+    def foods_dir(self) -> Path:
+        return self.data_dir / "uploads" / "foods"
+
+    @property
     def ai_config_path(self) -> Path:
         return self.data_dir / "ai_import_config.json"
 

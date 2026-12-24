@@ -3,17 +3,19 @@ import {
   CalendarDays,
   CheckSquare,
   ClipboardList,
+  ScanLine,
   Sparkles,
   Utensils,
 } from 'lucide-vue-next';
 import type { Component } from 'vue';
 
 export type ModuleId =
+  | 'diet'
+  | 'foods'
   | 'training'
   | 'stats'
   | 'exercises'
   | 'tasks'
-  | 'diet'
   | 'ai_import';
 
 export interface AppModule {
@@ -27,6 +29,24 @@ export interface AppModule {
 }
 
 export const APP_MODULES: AppModule[] = [
+  {
+    id: 'diet',
+    path: '/diet',
+    label: '饮食营养',
+    shortLabel: '饮食',
+    description: '三餐记录、热量与宏量营养素追踪',
+    icon: Utensils,
+    ready: true,
+  },
+  {
+    id: 'foods',
+    path: '/foods',
+    label: '食品入库',
+    shortLabel: '入库',
+    description: '拍一下食物营养成分表，自动识别并存入个人食品库',
+    icon: ScanLine,
+    ready: true,
+  },
   {
     id: 'training',
     path: '/training',
@@ -62,15 +82,6 @@ export const APP_MODULES: AppModule[] = [
     description: '待办清单、习惯打卡与分类管理',
     icon: CheckSquare,
     ready: true,
-  },
-  {
-    id: 'diet',
-    path: '/diet',
-    label: '饮食营养',
-    shortLabel: '饮食',
-    description: '三餐记录、热量与宏量营养素追踪',
-    icon: Utensils,
-    ready: false,
   },
   {
     id: 'ai_import',

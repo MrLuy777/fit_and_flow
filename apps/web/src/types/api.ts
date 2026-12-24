@@ -314,3 +314,181 @@ export interface ImportConfigStatus {
   baseUrl: string;
 }
 
+export type FoodCategory =
+  | 'grain'
+  | 'protein'
+  | 'dairy'
+  | 'snack'
+  | 'beverage'
+  | 'fruit_veg'
+  | 'condiment'
+  | 'meal'
+  | 'other';
+
+export type BasisType = 'per_100g' | 'per_100ml' | 'per_serving';
+
+export type TrafficLight = 'green' | 'yellow' | 'red';
+
+export interface ExtraNutrientItem {
+  name: string;
+  value: string;
+  nrv?: string;
+}
+
+export interface FoodItem {
+  id: number;
+  userId: number;
+  name: string;
+  brand: string;
+  category: FoodCategory;
+  trafficLight: TrafficLight;
+  basisType: BasisType;
+  basisAmount: number;
+  basisUnit: string;
+  servingSize: number | null;
+  servingUnit: string;
+  energyKj: number | null;
+  calories: number;
+  proteinG: number;
+  fatG: number;
+  carbsG: number;
+  fiberG: number | null;
+  sugarG: number | null;
+  sodiumMg: number | null;
+  imageUrl: string | null;
+  hasImage: boolean;
+  rawOcr: {
+    extraNutrients?: ExtraNutrientItem[];
+  };
+  notes: string;
+  eatCount: number;
+  lastEatenAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MealType = 'breakfast' | 'lunch' | 'dinner' | 'snack';
+
+export interface DietLogItem {
+  id: number;
+  userId: number;
+  logDate: string;
+  mealType: MealType;
+  foodId: number | null;
+  foodName: string;
+  amount: number;
+  unit: string;
+  calories: number;
+  proteinG: number;
+  fatG: number;
+  carbsG: number;
+  fiberG: number | null;
+  sodiumMg: number | null;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FoodImportResult {
+  food: FoodItem;
+  dietLog: DietLogItem | null;
+}
+
+export type WeightRange = '7d' | '15d' | '30d' | '90d' | '1y' | 'all';
+
+export interface BodyWeightItem {
+  id: number;
+  userId: number;
+  logDate: string;
+  weightKg: number;
+  notes: string;
+  deltaKg?: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BodyWeightStats {
+  count: number;
+  minKg: number | null;
+  maxKg: number | null;
+  avgKg: number | null;
+  startKg: number | null;
+  endKg: number | null;
+  changeKg: number | null;
+}
+
+export interface BodyWeightHistory {
+  range: WeightRange;
+  latest: BodyWeightItem | null;
+  items: BodyWeightItem[];
+  stats: BodyWeightStats;
+}
+
+export interface DietGoal {
+  planName: string;
+  proteinPerKg: number;
+  carbsPerKg: number;
+  fatPerKg: number;
+  useWeightPlan: boolean;
+  basedOnWeightKg: number | null;
+  caloriesTarget: number;
+  proteinGTarget: number;
+  carbsGTarget: number;
+  fatGTarget: number;
+  updatedAt: string;
+}
+
+export interface DietDailyTotals {
+  calories: number;
+  proteinG: number;
+  fatG: number;
+  carbsG: number;
+  fiberG: number;
+  sodiumMg: number;
+}
+
+export interface DietWeeklyTrendItem {
+  date: string;
+  logCount: number;
+  calories: number;
+  proteinG: number;
+  fatG: number;
+  carbsG: number;
+}
+
+export interface DietDailySummary {
+  date: string;
+  currentWeight: BodyWeightItem | null;
+  goals: DietGoal;
+  totals: DietDailyTotals;
+  logs: DietLogItem[];
+  weeklyTrend: DietWeeklyTrendItem[];
+}
+
+export type ParsedDietItemSource = 'library' | 'ai_estimate' | 'ai_image' | 'manual';
+
+export interface ParsedDietItem {
+  foodId: number | null;
+  foodName: string;
+  amount: number;
+  unit: string;
+  calories: number;
+  proteinG: number;
+  fatG: number;
+  carbsG: number;
+  notes: string;
+  source: ParsedDietItemSource;
+  libraryFood: FoodItem | null;
+  included?: boolean;
+  saveToLibrary?: boolean;
+}
+
+export interface AiEstimateMealResult {
+  items: ParsedDietItem[];
+  summaryNotes: string;
+}
+
+export interface AiParseDietTextResult {
+  items: ParsedDietItem[];
+}
+

@@ -97,17 +97,17 @@ function isActive(path: string) {
 
     <!-- Mobile Bottom Navigation -->
     <nav
-      class="md:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur-md border-t border-slate-200/80 flex justify-around items-center h-16 pb-[env(safe-area-inset-bottom)]"
+      class="md:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur-md border-t border-slate-200/80 flex justify-around items-center h-16 px-1 pb-[env(safe-area-inset-bottom)]"
     >
       <RouterLink
         v-for="mod in APP_MODULES"
         :key="mod.id"
         :to="mod.path"
-        class="flex flex-col items-center justify-center gap-1 flex-1 h-full text-[11px] transition-colors"
+        class="flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full text-[10px] transition-colors"
         :class="isActive(mod.path) ? 'text-emerald-600 font-semibold' : 'text-slate-400'"
       >
-        <component :is="mod.icon" class="w-5 h-5" />
-        <span>{{ mod.shortLabel }}</span>
+        <component :is="mod.icon" class="w-4 h-4 shrink-0" />
+        <span class="truncate max-w-full px-0.5">{{ mod.shortLabel }}</span>
       </RouterLink>
     </nav>
   </div>

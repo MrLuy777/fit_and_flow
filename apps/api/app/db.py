@@ -244,6 +244,102 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE workout_plan_items ADD COLUMN target_distance_m REAL;
         """,
     ),
+    (
+        "011_create_foods_and_diet",
+        """
+        CREATE TABLE IF NOT EXISTS foods (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            brand TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'other',
+            basis_type TEXT NOT NULL DEFAULT 'per_100g',
+            basis_amount REAL NOT NULL DEFAULT 100.0,
+            basis_unit TEXT NOT NULL DEFAULT 'g',
+            serving_size REAL,
+            serving_unit TEXT NOT NULL DEFAULT '份',
+            energy_kj REAL,
+            calories REAL NOT NULL DEFAULT 0,
+            protein_g REAL NOT NULL DEFAULT 0,
+            fat_g REAL NOT NULL DEFAULT 0,
+            carbs_g REAL NOT NULL DEFAULT 0,
+            fiber_g REAL,
+            sugar_g REAL,
+            sodium_mg REAL,
+            image_path TEXT,
+            image_mime TEXT,
+            raw_ocr_json TEXT NOT NULL DEFAULT '{}',
+            notes TEXT NOT NULL DEFAULT '',
+            eat_count INTEGER NOT NULL DEFAULT 0,
+            last_eaten_at TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_foods_user_eaten ON foods(user_id, last_eaten_at DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_foods_category ON foods(category);
+
+        CREATE TABLE IF NOT EXISTS diet_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            log_date TEXT NOT NULL,
+            meal_type TEXT NOT NULL DEFAULT 'snack',
+            food_id INTEGER REFERENCES foods(id) ON DELETE SET NULL,
+            food_name TEXT NOT NULL,
+            amount REAL NOT NULL DEFAULT 100.0,
+            unit TEXT NOT NULL DEFAULT 'g',
+            calories REAL NOT NULL DEFAULT 0,
+            protein_g REAL NOT NULL DEFAULT 0,
+            fat_g REAL NOT NULL DEFAULT 0,
+            carbs_g REAL NOT NULL DEFAULT 0,
+            fiber_g REAL,
+            sodium_mg REAL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_diet_logs_user_date ON diet_logs(user_id, log_date DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_diet_logs_food ON diet_logs(food_id);
+
+        CREATE TABLE IF NOT EXISTS diet_goals (
+            user_id INTEGER PRIMARY KEY,
+            calories_target REAL NOT NULL DEFAULT 2000,
+            protein_g_target REAL NOT NULL DEFAULT 130,
+            carbs_g_target REAL NOT NULL DEFAULT 220,
+            fat_g_target REAL NOT NULL DEFAULT 60,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        """,
+    ),
+    (
+        "012_add_food_traffic_light",
+        """
+        ALTER TABLE foods ADD COLUMN traffic_light TEXT NOT NULL DEFAULT 'yellow';
+        CREATE INDEX IF NOT EXISTS idx_foods_traffic_light ON foods(traffic_light);
+        """,
+    ),
+    (
+        "013_body_weights_and_macro_plan",
+        """
+        CREATE TABLE IF NOT EXISTS body_weights (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            log_date TEXT NOT NULL,
+            weight_kg REAL NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(user_id, log_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_body_weights_user_date
+            ON body_weights(user_id, log_date DESC, id DESC);
+
+        ALTER TABLE diet_goals ADD COLUMN plan_name TEXT NOT NULL DEFAULT '标准均衡方案';
+        ALTER TABLE diet_goals ADD COLUMN protein_per_kg REAL NOT NULL DEFAULT 1.8;
+        ALTER TABLE diet_goals ADD COLUMN carbs_per_kg REAL NOT NULL DEFAULT 3.0;
+        ALTER TABLE diet_goals ADD COLUMN fat_per_kg REAL NOT NULL DEFAULT 0.8;
+        ALTER TABLE diet_goals ADD COLUMN use_weight_plan INTEGER NOT NULL DEFAULT 1;
+        """,
+    ),
 ]
 
 
